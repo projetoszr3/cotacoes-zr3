@@ -1,0 +1,6 @@
+# dados reais nunca vão para o repositório
+dados/
+*.json.local
+.env
+.DS_Store
+Thumbs.db
