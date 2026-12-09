@@ -191,7 +191,7 @@ img{max-width:100%}
 
 /* celular: mapa em cartões, lista enxuta */
 .so-celular{display:none}
-.cartoes{display:grid;gap:10px}
+.cartoes{gap:10px}
 .ref-cel{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .ref-cel select{font:inherit;font-size:13px;color:var(--ink);border:1px solid var(--line-strong);border-radius:6px;padding:5px 6px;background:var(--surface);flex:1;min-width:0}
 .cartao{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:6px;background:var(--surface)}
@@ -223,3 +223,11 @@ button.c-forn:active{background:var(--surface-2)}
 }
 .c-pr .var-up{color:var(--bad)}
 @media (max-width:700px){ .lista .so-celular{display:block} .lista .nro{width:28px} }
+
+/* links para fornecedor */
+.links{display:grid;gap:10px;align-content:start}
+.l-link{display:grid;gap:6px;border-top:1px solid var(--line);padding-top:8px}
+.l-nome{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.acoes-link{display:flex;gap:6px;flex-wrap:wrap}
+.mapa .via-link{color:var(--good);font-weight:600}
+.mapa .marca-it{display:block;font-size:10.5px;color:var(--muted);font-weight:400}

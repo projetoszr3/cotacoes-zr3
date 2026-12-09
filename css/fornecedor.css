@@ -1,0 +1,33 @@
+/* Página do fornecedor (fornecedor.html) — por cima do estilo.css */
+.wrap.estreito{max-width:760px}
+.pg-forn main{padding-block:16px 40px;display:grid;gap:14px}
+.cab-forn{display:grid;gap:6px}
+.cab-forn .linha{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cab-forn h2{margin:0}
+.meta-forn{display:flex;flex-wrap:wrap;gap:2px 16px;color:var(--muted);font-size:13px}
+.meta-forn b{color:var(--ink);font-weight:500}
+.cab-forn .para{font-size:13px;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;margin-top:4px}
+.cab-forn .para b{color:var(--ink)}
+.ok-forn{padding:10px 14px;border-radius:6px;background:var(--good-soft);color:var(--good);font-weight:600;font-size:14px}
+.form-forn{display:grid;gap:12px}
+.item-forn{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px;display:grid;gap:10px}
+.it-tit{display:flex;gap:10px;align-items:flex-start}
+.c-n{min-width:22px;height:22px;border-radius:50%;background:var(--surface-2);color:var(--muted);font-size:11px;font-weight:700;display:inline-grid;place-items:center;flex:none}
+.it-campos{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.form-forn label{display:grid;gap:4px;font-size:12px;color:var(--muted);font-weight:500}
+.campo{font:inherit;font-size:16px;color:var(--ink);border:1px solid var(--line-strong);border-radius:6px;padding:9px 10px;background:var(--surface);width:100%;min-width:0;box-sizing:border-box}
+.campo:focus{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+.campo:disabled{background:var(--surface-2);color:var(--ink)}
+.campo.preco{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.campo.err{border-color:var(--bad);background:var(--bad-soft)}
+.tot-it{font-size:12px;color:var(--muted);text-align:right;min-height:15px}
+.cond{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px;display:grid;gap:10px}
+.cond h3{margin:0}
+.grade-forn{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+textarea.campo{resize:vertical}
+.rodape-forn{position:sticky;bottom:0;background:var(--surface);border:1px solid var(--line-strong);border-radius:8px;padding:10px 12px;
+  display:flex;justify-content:space-between;align-items:center;gap:12px;box-shadow:0 -6px 18px -10px rgba(20,29,51,.25);
+  margin-bottom:env(safe-area-inset-bottom,0px)}
+.total-forn{font-family:var(--font-head);font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.btn.grande{font-size:16px;padding:12px 18px}
+@media (max-width:520px){ .it-campos{grid-template-columns:1fr} }

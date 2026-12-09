@@ -59,7 +59,7 @@ const sb = (configurado && window.supabase) ? window.supabase.createClient(CFG.S
 /* ---------- estado ---------- */
 const S = { me:null, pedirNome:false, docs:new Map(), loaded:false, erro:null, canal:null,
   filtro:'abertas', busca:'', novaAberta:false, editando:false, colarAberto:false, confirmarExcluir:false,
-  hist:new Map(), histPedindo:new Set(), histAberto:false, histInfo:undefined, imp:null,
+  hist:new Map(), histPedindo:new Set(), convites:new Map(), convPedindo:new Set(), histAberto:false, histInfo:undefined, imp:null,
   refHist: (()=>{ try{ return localStorage.getItem('refHist') || 'ultima'; }catch(_){ return 'ultima'; } })() };
 
 /* ---------- histórico do UAU: referência de preço por item ---------- */
@@ -454,8 +454,9 @@ function viewDetalhe(id){
     ['Cotação','Aprovação','Aprovada','Pedido feito'].map((t,i)=>{ const feita = i<st.passo || (st.passo===3&&i===3);
       return el('li',{class: feita ? 'feita' : i===st.passo ? 'atual' : ''}, el('span',{class:'n'}, feita?'✓':String(i+1)), t); })));
 
+  pedirConvites(id);
   out.push(folhaMapa(id,d,M,edit));
-  out.push(el('div',{class:'grade'}, painelResumo(d,M), painelAprovacao(id,d), painelPedidos(id,d,M), painelAnexos(id,d,M)));
+  out.push(el('div',{class:'grade'}, painelResumo(d,M), painelLinks(id,d,M), painelAprovacao(id,d), painelPedidos(id,d,M), painelAnexos(id,d,M)));
 
   const obs = el('section',{class:'painel'}, el('h3',{},'Observações'));
   if (d.status==='cotando') obs.append(campoArea(d.observacoes||'', v=>salvar(id,{observacoes:v}), 'h-obs'));
@@ -511,7 +512,8 @@ function folhaMapa(id,d,M,edit){
     h1.append(el('th',{colspan:'2', class:'forn'}, edit
       ? el('div',{class:'fnome'}, campoTxt(f.nome, v=>salvar(id,{fornecedores:{[f.id]:{nome:v}}}), {k:'fn-'+f.id, ph:`Fornecedor ${ix+1}`}),
           el('button',{class:'x', title:'Tirar este fornecedor', 'aria-label':'Tirar fornecedor', onclick:()=>salvar(id,{fornecedores:{[f.id]:null}}, `Tirou o fornecedor ${f.nome||ix+1}`)},'×'))
-      : el('div',{}, f.nome || `Fornecedor ${ix+1}`, f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null)));
+      : el('div',{}, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
+          f.viaLink && f.respondeuEm ? el('div',{class:'cod via-link', title: f.nomeInformado && f.nomeInformado!==f.nome ? 'Empresa informada: '+f.nomeInformado : null}, '✓ preenchido pelo fornecedor') : null)));
   }
   if (edit) h1.append(el('th',{rowspan:'2', style:'background:var(--surface);border-style:dashed'}, el('button',{class:'btn mini', onclick:()=>{
     const fid=novoId('f'); const ordem=Math.max(0,...forns.map(f=>f.ordem||0))+1;
@@ -553,7 +555,7 @@ function folhaMapa(id,d,M,edit){
         const cls = 'num preco'+(p==null?' falta':'')+(menor?' menor':'')+(esc?' escolhido':'')+(pode?' clicavel':'');
         tr.append(el('td',{class:cls, title: pode ? 'Clique para comprar este item deste fornecedor' : null,
           onclick: pode ? ()=>salvar(id,{escolha:{[it.id]:f.id}}, `Escolheu ${curto(f.nome)} para ${it.descricao||'item '+(ix+1)}`) : null},
-          p==null?'não cotou':fmtU(p), varTxt));
+          p==null?'não cotou':fmtU(p), varTxt, marcaDe(f,it) ? el('span',{class:'marca-it'}, marcaDe(f,it)) : null));
         tr.append(el('td',{class:'num'+(menor?' menor':'')+(esc?' escolhido':'')}, p==null?'—':fmtR(r2(p*pi.q))));
       }
     }
@@ -578,8 +580,9 @@ function folhaMapa(id,d,M,edit){
   linhaPe('Total', f=>{ const pf=porForn[f.id];
     return el('td',{colspan:'2', class:'num'+(M.melhor===f.id&&nF>1?' melhor':'')},
       'R$ '+fmtR(pf.total), !pf.completo && M.itens.length ? el('div',{class:'small muted', style:'font-weight:400'}, `cotou ${pf.cot} de ${M.itens.length} itens`) : null); }, 'total');
-  for (const [k,rot] of [['pagamento','Pagamento'],['entrega','Entrega'],['contato','Contato']]){
-    linhaPe(rot, f=> el('td',{colspan:'2', style:'text-align:center'}, edit ? campoTxt(f[k]||'', v=>salvar(id,{fornecedores:{[f.id]:{[k]:v}}}), {k:`f${k}-${f.id}`, ph:rot}) : (f[k]||'—')));
+  for (const [k,rot] of camposPe(forns, edit)){
+    linhaPe(rot, f=> el('td',{colspan:'2', style:'text-align:center'+(k==='obsForn'?';white-space:pre-wrap;font-size:12px;text-align:left':'')},
+      edit ? campoTxt(f[k]||'', v=>salvar(id,{fornecedores:{[f.id]:{[k]:v}}}), {k:`f${k}-${f.id}`, ph:rot}) : (f[k]||'—')));
   }
   if (edit) linhaPe('Código no UAU', f=> el('td',{colspan:'2', style:'text-align:center'}, campoTxt(f.codigo||'', v=>salvar(id,{fornecedores:{[f.id]:{codigo:v}}}), {k:'fc-'+f.id, ph:'Código'})));
 
@@ -591,6 +594,14 @@ function folhaMapa(id,d,M,edit){
     el('div',{class:'rolagem'+(edit?'':' so-largo')}, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
     edit ? null : mapaCartoes(id,d,M,podeEscolher),
     !itens.length ? el('p',{class:'muted'}, 'Nenhum item ainda. Clique em Editar preços e itens.') : null);
+}
+
+const marcaDe = (f,it) => { const m = f.marcas && f.marcas[it.id]; return m ? 'marca: '+m : ''; };
+/* linhas do pé do mapa: validade e observação do fornecedor só aparecem quando alguém preencheu */
+function camposPe(forns, edit){
+  const tem = k => forns.some(f=>String(f[k]||'').trim());
+  return [['pagamento','Pagamento'],['entrega','Entrega'], (edit||tem('validade')) ? ['validade','Validade'] : null, ['contato','Contato'],
+    (!edit && tem('obsForn')) ? ['obsForn','Obs. do fornecedor'] : null].filter(Boolean);
 }
 
 /* mapa em cartões, para tela de celular (no computador fica a tabela) */
@@ -619,7 +630,8 @@ function mapaCartoes(id,d,M,podeEscolher){
       c.append(el(pode?'button':'div',{class:'c-forn'+(menor?' menor':'')+(esc?' escolhido':'')+(p==null?' falta':''),
           onclick: pode ? ()=>salvar(id,{escolha:{[it.id]:f.id}}, `Escolheu ${curto(f.nome)} para ${it.descricao||'item '+(ix+1)}`) : null},
         el('span',{class:'c-fn'}, esc?'✓ ':'', curto(f.nome)||'Fornecedor'),
-        el('span',{class:'c-pr'}, p==null ? 'não cotou' : [el('b',{}, 'R$ '+fmtU(p)), el('span',{class:'c-tot'}, 'total R$ '+fmtR(r2(p*pi.q))), varTxt])));
+        el('span',{class:'c-pr'}, p==null ? 'não cotou' : [el('b',{}, 'R$ '+fmtU(p)), el('span',{class:'c-tot'}, 'total R$ '+fmtR(r2(p*pi.q))), varTxt,
+          marcaDe(f,it) ? el('span',{class:'c-tot'}, marcaDe(f,it)) : null])));
     }
     box.append(c);
   });
@@ -627,7 +639,8 @@ function mapaCartoes(id,d,M,podeEscolher){
   box.append(el('div',{class:'cartao c-totais'}, el('div',{class:'c-tit'}, el('b',{}, 'Totais por fornecedor')),
     forns.map(f=>{ const pf=porForn[f.id];
       return el('div',{class:'c-forn'+(M.melhor===f.id&&nF>1?' menor':'')},
-        el('span',{class:'c-fn'}, curto(f.nome)||'Fornecedor', el('span',{class:'c-tot'}, [f.pagamento, f.entrega].filter(Boolean).join(' · '))),
+        el('span',{class:'c-fn'}, curto(f.nome||f.nomeInformado)||'Fornecedor', el('span',{class:'c-tot'}, [f.pagamento, f.entrega, f.validade?'validade '+f.validade:''].filter(Boolean).join(' · ')),
+          f.obsForn ? el('span',{class:'c-tot', style:'white-space:pre-wrap'}, f.obsForn) : null),
         el('span',{class:'c-pr'}, el('b',{}, 'R$ '+fmtR(pf.total)), !pf.completo && itens.length ? el('span',{class:'c-tot'}, `cotou ${pf.cot} de ${itens.length}`) : pf.frete ? el('span',{class:'c-tot'}, 'com frete R$ '+fmtR(pf.frete)) : null)); })));
   return box;
 }
@@ -755,6 +768,101 @@ function painelAnexos(id,d,M){
   return p;
 }
 
+/* ---------- links para o fornecedor preencher ---------- */
+function pedirConvites(id, forcar){
+  if (!sb || !S.me) return;
+  if (!forcar && (S.convites.has(id) || S.convPedindo.has(id))) return;
+  S.convPedindo.add(id);
+  sb.from('convites').select('token, forn_id, criado_em, criado_por_nome, expira_em, visto_em, respondido_em, respostas, cancelado')
+    .eq('cotacao_id', id).order('criado_em', {ascending:true}).then(({data, error})=>{
+      S.convPedindo.delete(id);
+      if (error){ S.convites.set(id, {erro: /convites|schema cache|does not exist/i.test(error.message||'') ? 'falta-tabela' : error.message}); agendar(); return; }
+      S.convites.set(id, data||[]); agendar();
+    });
+}
+function linkDe(token){
+  const base = location.origin + location.pathname.replace(/[^/]*$/, '');
+  return base + 'fornecedor.html#' + token;
+}
+function novoToken(){
+  const b = new Uint8Array(18); crypto.getRandomValues(b);
+  return btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function copiar(txt, msg){
+  try { await navigator.clipboard.writeText(txt); toast(msg || 'Link copiado.'); }
+  catch(_){ window.prompt('Copie o link:', txt); }
+}
+async function gerarLink(id, f){
+  const token = novoToken();
+  const {error} = await sb.from('convites').insert({token, cotacao_id:id, forn_id:f.id, criado_por_nome: quem().porNome});
+  if (error){ toast(msgErro(error)); return null; }
+  pedirConvites(id, true);
+  return token;
+}
+function textoWhats(d, f, token, nItens){
+  const ate = new Date(Date.now()+15*86400000).toLocaleDateString('pt-BR');
+  return `Olá${f.vendedor?' '+f.vendedor:''}! Aqui é da ZR3 Empreendimentos.\n`
+    + `Pedimos cotação nº ${d.numero}${d.assunto?' - '+d.assunto:''} (${nItens} ${nItens>1?'itens':'item'}).\n`
+    + `Preencha os preços por este link, direto no celular:\n${linkDe(token)}\n`
+    + `O link vale até ${ate}. Obrigado!`;
+}
+function foneWhats(f){
+  let n = String(f.telefone || f.contato || '').replace(/\D/g,'');
+  if (n.length===10 || n.length===11) n = '55'+n;
+  return (n.length===12 || n.length===13) && n.startsWith('55') ? n : '';
+}
+function abrirWhats(d, f, token, nItens){
+  const fone = foneWhats(f);
+  window.open(`https://wa.me/${fone}?text=${encodeURIComponent(textoWhats(d,f,token,nItens))}`, '_blank', 'noopener');
+}
+async function convidarNovo(id, d, M){
+  const fid = novoId('f'); const ordem = Math.max(0,...M.forns.map(f=>f.ordem||0))+1;
+  await salvar(id, {fornecedores:{[fid]:{ordem, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}}, precos:{[fid]:{}}}, 'Abriu coluna para um fornecedor novo preencher pelo link');
+  const token = await gerarLink(id, {id:fid});
+  if (token) copiar(textoWhats(d, {}, token, M.itens.length), 'Link do fornecedor novo copiado com a mensagem. É só colar no WhatsApp dele.');
+}
+async function cancelarLink(id, cv){
+  const {error} = await sb.from('convites').update({cancelado:true}).eq('token', cv.token);
+  if (error){ toast(msgErro(error)); return; }
+  pedirConvites(id, true); toast('Link cancelado. O fornecedor não consegue mais abrir.');
+}
+function painelLinks(id,d,M){
+  const p = el('section',{class:'painel links'}, el('h3',{},'Link para o fornecedor preencher'));
+  const lista = S.convites.get(id);
+  if (lista && lista.erro==='falta-tabela'){ p.append(el('div',{class:'aviso'}, 'Falta criar a parte de links no banco: rode o arquivo supabase/fornecedor.sql no SQL Editor do Supabase.')); return p; }
+  if (lista && lista.erro){ p.append(el('div',{class:'aviso'}, 'Não foi possível ler os links: '+lista.erro)); return p; }
+  if (!lista){ p.append(el('p',{class:'muted'},'Carregando…')); return p; }
+  const aberto = d.status==='cotando';
+  p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, aberto
+    ? 'O fornecedor abre no celular, digita preço, marca, frete, pagamento e prazo, e cai direto na coluna dele. Ele não vê os outros preços.'
+    : 'Os links param de aceitar preço quando a cotação sai de "Em cotação".'));
+  const agora = Date.now();
+  for (const f of M.forns){
+    const cvs = lista.filter(c=>c.forn_id===f.id);
+    const cv = cvs.filter(c=>!c.cancelado && new Date(c.expira_em).getTime()>agora).pop();
+    let st;
+    if (f.respondeuEm) st = el('span',{class:'chip st-aprovada'}, '✓ respondeu '+fmtDH(f.respondeuEm));
+    else if (cv && cv.visto_em) st = el('span',{class:'chip st-aprovacao'}, 'abriu '+fmtDH(cv.visto_em));
+    else if (cv) st = el('span',{class:'chip st-cotando'}, 'link criado '+fmtDH(cv.criado_em));
+    else st = el('span',{class:'small muted'}, cvs.length ? 'link cancelado ou vencido' : 'sem link');
+    const acoes = el('div',{class:'acoes-link'});
+    if (aberto){
+      if (cv){
+        acoes.append(el('button',{class:'btn mini pri', onclick:()=>abrirWhats(d,f,cv.token,M.itens.length)}, 'WhatsApp'),
+          el('button',{class:'btn mini', onclick:()=>copiar(textoWhats(d,f,cv.token,M.itens.length), 'Mensagem com o link copiada.')}, 'Copiar'),
+          el('button',{class:'btn mini', title:'O link deixa de funcionar', onclick:()=>cancelarLink(id,cv)}, 'Cancelar'));
+      } else {
+        acoes.append(el('button',{class:'btn mini pri', onclick:async()=>{ const t=await gerarLink(id,f); if(t) copiar(textoWhats(d,f,t,M.itens.length), 'Link criado e copiado com a mensagem.'); }}, 'Gerar link'));
+      }
+    }
+    p.append(el('div',{class:'l-link'},
+      el('div',{class:'l-nome'}, el('b',{}, f.nome ? curto(f.nome) : (f.nomeInformado ? curto(f.nomeInformado) : 'Fornecedor novo')), st),
+      acoes));
+  }
+  if (aberto) p.append(el('button',{class:'btn mini', style:'justify-self:start', onclick:()=>convidarNovo(id,d,M)}, '+ Convidar outro fornecedor'));
+  return p;
+}
+
 /* ---------- ações ---------- */
 function enviarAprovacao(id,d,M){
   if (!M.itens.length){ toast('Lance pelo menos um item.'); return; }
@@ -851,7 +959,7 @@ function montarPDF(d,M,fs){
   const nF = M.forns.length;
   const head = [
     [{content:'#',rowSpan:2},{content:'Insumo',rowSpan:2},{content:'Descrição',rowSpan:2},{content:'Un',rowSpan:2},{content:'Qtd',rowSpan:2},{content:REFS[refAtual()].rot,rowSpan:2},
-      ...M.forns.map((f,i)=>({content:(f.nome||`Fornecedor ${i+1}`)+(f.codigo?`  (cód. ${f.codigo})`:''), colSpan:2}))],
+      ...M.forns.map((f,i)=>({content:(f.nome||f.nomeInformado||`Fornecedor ${i+1}`)+(f.codigo?`  (cód. ${f.codigo})`:''), colSpan:2}))],
     M.forns.flatMap(()=>[{content:'Unitário'},{content:'Total'}])
   ];
   const body = [];
@@ -873,7 +981,7 @@ function montarPDF(d,M,fs){
   body.push([rot('Frete'), ...M.forns.map(f=>({content:fmtR(Number(f.frete)||0), colSpan:2, styles:{halign:'right', fillColor:FUNDO}}))]);
   body.push([rot('TOTAL'), ...M.forns.map(f=>{ const pf=M.porForn[f.id], b=M.melhor===f.id&&nF>1;
     return {content:'R$ '+fmtR(pf.total)+(pf.completo||!M.itens.length?'':`\n(cotou ${pf.cot} de ${M.itens.length})`), colSpan:2, styles:{halign:'right', fontStyle:'bold', fontSize:fs+1, fillColor:b?VERDE_F:[255,255,255], textColor:b?VERDE:TINTA}}; })]);
-  for (const [k,t] of [['pagamento','Pagamento'],['entrega','Entrega'],['contato','Contato'],['pedido','Nº do pedido']])
+  for (const [k,t] of [['pagamento','Pagamento'],['entrega','Entrega'], M.forns.some(f=>f.validade) ? ['validade','Validade'] : null, ['contato','Contato'],['pedido','Nº do pedido']].filter(Boolean))
     body.push([rot(t), ...M.forns.map(f=>({content:f[k]||'—', colSpan:2, styles:{halign:'center', fillColor:FUNDO}}))]);
 
   pdf.autoTable({
@@ -927,13 +1035,18 @@ function ouvir(){
       else if (p.new && p.new.id) S.docs.set(p.new.id, p.new.doc);
       agendar();
     })
+    .on('postgres_changes', {event:'*', schema:'public', table:'convites'}, p=>{
+      const cid = (p.new && p.new.cotacao_id) || (p.old && p.old.cotacao_id);
+      if (cid) pedirConvites(cid, true); else S.convites = new Map();
+      agendar();
+    })
     .subscribe(status=>{ if (status==='SUBSCRIBED') carregar(); });
 }
 function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; } }
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); pararDeOuvir(); render(); return; }
   const nome = (u.user_metadata && u.user_metadata.nome) || '';
   const mudou = !S.me || S.me.id!==u.id;
   S.me = {id:u.id, email:u.email, nome};

@@ -25,6 +25,7 @@ Arquivos:
 - `js/app.js`: a lógica
 - `js/config.js`: endereço e chave pública do Supabase (**preencher**)
 - `supabase/schema.sql`: tabela, permissões, função de gravação e pasta de anexos
+- `supabase/fornecedor.sql` + `fornecedor.html`: link secreto por fornecedor (vale 15 dias e só enquanto a cotação está "Em cotação"); o fornecedor, sem login, preenche preço, marca, frete, pagamento, prazo e validade, que caem direto na coluna dele. Ele só enxerga a própria coluna.
 - `supabase/historico.sql`: histórico de compras do UAU (importado pelo botão "Histórico do UAU", a partir do relatório "Feedback de compras" em .xlsx) e o resumo por IC usado no mapa: última compra, melhor 12 meses, melhor 3 anos
 
 ## Instalação (uma vez, uns 20 minutos)
@@ -36,7 +37,7 @@ Arquivos:
 ### 2. Criar o banco
 1. No projeto, abra **SQL Editor** → **New query**.
 2. Cole o conteúdo inteiro de `supabase/schema.sql` e clique em **Run**. Deve aparecer "Success".
-   Depois faça o mesmo com `supabase/historico.sql` (histórico de compras do UAU).
+   Depois faça o mesmo com `supabase/historico.sql` (histórico de compras do UAU) e `supabase/fornecedor.sql` (link para o fornecedor preencher).
 
 ### 3. Fechar o cadastro e criar os usuários
 1. **Authentication → Sign In / Providers → Email**: deixe o Email ligado e **desligue "Allow new users to sign up"**. Assim só entra quem for cadastrado.
