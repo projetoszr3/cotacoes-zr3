@@ -272,16 +272,18 @@ function viewLista(){
       const mf = M.melhor && M.forns.find(f=>f.id===M.melhor);
       tb.append(el('tr',{onclick:()=>{location.hash='cot-'+id;}, tabindex:'0', onkeydown:e=>{if(e.key==='Enter') location.hash='cot-'+id;}},
         el('td',{class:'nro'}, d.numero),
-        el('td',{class:'num', style:'text-align:left'}, fmtData(d.data)),
-        el('td',{}, el('div',{style:'font-weight:500'}, d.assunto||'—'), el('div',{class:'muted small'}, [d.obra,d.empresa].filter(Boolean).join(' · '))),
-        el('td',{class:'num'}, M.itens.length),
-        el('td',{}, M.forns.map(f=>curto(f.nome)).join(', ')||'—'),
+        el('td',{class:'num m-esc', style:'text-align:left'}, fmtData(d.data)),
+        el('td',{}, el('div',{style:'font-weight:500'}, d.assunto||'—'), el('div',{class:'muted small'}, [d.obra,d.empresa].filter(Boolean).join(' · ')),
+          el('div',{class:'muted small so-celular'}, fmtData(d.data)+' · '+M.itens.length+' itens'),
+          el('div',{class:'so-celular', style:'margin-top:4px'}, el('span',{class:'chip '+st.cls}, st.label))),
+        el('td',{class:'num m-esc'}, M.itens.length),
+        el('td',{class:'m-esc'}, M.forns.map(f=>curto(f.nome)).join(', ')||'—'),
         el('td',{class:'num'}, mf ? [el('div',{style:'font-weight:600'},'R$ '+fmtR(M.porForn[mf.id].total)), el('div',{class:'muted small'}, curto(mf.nome))] : el('span',{class:'muted'},'incompleta')),
-        el('td',{}, el('span',{class:'chip '+st.cls}, st.label))
+        el('td',{class:'m-esc'}, el('span',{class:'chip '+st.cls}, st.label))
       ));
     }
     painel.append(el('div',{class:'rolagem'}, el('table',{class:'lista'},
-      el('thead',{}, el('tr',{}, ['Nº','Data','Material / obra','Itens','Fornecedores','Menor proposta','Situação'].map((t,i)=>el('th',{class: (i===3||i===5)?'num':''},t)))),
+      el('thead',{}, el('tr',{}, ['Nº','Data','Material / obra','Itens','Fornecedores','Menor proposta','Situação'].map((t,i)=>el('th',{class: ((i===3||i===5)?'num':'')+([1,3,4,6].includes(i)?' m-esc':'')},t)))),
       tb)));
   }
   out.push(painel);
@@ -586,8 +588,48 @@ function folhaMapa(id,d,M,edit){
       el('div',{class:'legenda'}, el('span',{}, el('i',{style:'background:var(--good-soft);border:1px solid var(--good)'}), 'menor preço do item'),
         el('span',{}, el('i',{style:'box-shadow:inset 3px 0 0 var(--good);border:1px solid var(--line)'}), 'comprar deste (✓)'),
         podeEscolher ? el('span',{}, 'Clique num preço para mudar a escolha') : null)),
-    el('div',{class:'rolagem'}, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
+    el('div',{class:'rolagem'+(edit?'':' so-largo')}, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
+    edit ? null : mapaCartoes(id,d,M,podeEscolher),
     !itens.length ? el('p',{class:'muted'}, 'Nenhum item ainda. Clique em Editar preços e itens.') : null);
+}
+
+/* mapa em cartões, para tela de celular (no computador fica a tabela) */
+function mapaCartoes(id,d,M,podeEscolher){
+  const {itens, forns, porItem, porForn} = M;
+  const nF = forns.length;
+  const box = el('div',{class:'cartoes so-celular'});
+  box.append(el('label',{class:'ref-cel'}, 'Comparar com ',
+    el('select',{'aria-label':'Comparar os preços com', onchange:e=>{ S.refHist=e.target.value; try{localStorage.setItem('refHist',S.refHist);}catch(_){} render(); }},
+      Object.entries(REFS).map(([k,r])=>{ const o=el('option',{value:k}, r.rot); if(k===refAtual()) o.selected=true; return o; }))));
+  itens.forEach((it,ix)=>{
+    const pi = porItem[it.id], rf = pi.ref;
+    const c = el('div',{class:'cartao'},
+      el('div',{class:'c-tit'}, el('span',{class:'c-n'}, ix+1), el('b',{}, it.descricao||'sem descrição')),
+      el('div',{class:'c-sub'}, [it.insumo, `${fmtQ(it.quant)} ${it.unid||''}`].filter(Boolean).join(' · ')),
+      rf && rf.preco!=null ? el('div',{class:'c-ref'}, `${REFS[refAtual()].rot}: `, el('b',{}, 'R$ '+fmtU(rf.preco)),
+        ` · ${[fmtData(rf.data), rf.fornecedor?curto(rf.fornecedor):''].filter(Boolean).join(' · ')}`,
+        rf.unidDif ? el('span',{class:'aviso-u'}, ` ⚠ no UAU é ${rf.unidHist}`) : !rf.unidDif && rf.suspeito ? el('span',{class:'aviso-u'}, ' ⚠ conferir') : null) : null);
+    for (const f of forns){
+      const p = M.preco(f.id,it.id);
+      const menor = p!=null && pi.min!=null && p===pi.min && nF>1, esc = pi.esc===f.id;
+      const pode = podeEscolher && p!=null && !esc;
+      let varTxt = null;
+      if (p!=null && refComparavel(rf) && p!==rf.preco){ const pc=(p/rf.preco-1)*100;
+        varTxt = el('span',{class:pc>0?'var-up':'var-dn'}, (pc>0?'+':'')+pc.toLocaleString('pt-BR',{maximumFractionDigits:1})+'% vs '+REFS[refAtual()].curto); }
+      c.append(el(pode?'button':'div',{class:'c-forn'+(menor?' menor':'')+(esc?' escolhido':'')+(p==null?' falta':''),
+          onclick: pode ? ()=>salvar(id,{escolha:{[it.id]:f.id}}, `Escolheu ${curto(f.nome)} para ${it.descricao||'item '+(ix+1)}`) : null},
+        el('span',{class:'c-fn'}, esc?'✓ ':'', curto(f.nome)||'Fornecedor'),
+        el('span',{class:'c-pr'}, p==null ? 'não cotou' : [el('b',{}, 'R$ '+fmtU(p)), el('span',{class:'c-tot'}, 'total R$ '+fmtR(r2(p*pi.q))), varTxt])));
+    }
+    box.append(c);
+  });
+  if (podeEscolher && itens.length) box.append(el('p',{class:'small muted', style:'margin:0'}, 'Toque num fornecedor para comprar o item dele.'));
+  box.append(el('div',{class:'cartao c-totais'}, el('div',{class:'c-tit'}, el('b',{}, 'Totais por fornecedor')),
+    forns.map(f=>{ const pf=porForn[f.id];
+      return el('div',{class:'c-forn'+(M.melhor===f.id&&nF>1?' menor':'')},
+        el('span',{class:'c-fn'}, curto(f.nome)||'Fornecedor', el('span',{class:'c-tot'}, [f.pagamento, f.entrega].filter(Boolean).join(' · '))),
+        el('span',{class:'c-pr'}, el('b',{}, 'R$ '+fmtR(pf.total)), !pf.completo && itens.length ? el('span',{class:'c-tot'}, `cotou ${pf.cot} de ${itens.length}`) : pf.frete ? el('span',{class:'c-tot'}, 'com frete R$ '+fmtR(pf.frete)) : null)); })));
+  return box;
 }
 
 function celulaRef(it, r){
