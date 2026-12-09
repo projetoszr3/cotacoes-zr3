@@ -59,7 +59,8 @@ const sb = (configurado && window.supabase) ? window.supabase.createClient(CFG.S
 /* ---------- estado ---------- */
 const S = { me:null, pedirNome:false, docs:new Map(), loaded:false, erro:null, canal:null,
   filtro:'abertas', busca:'', novaAberta:false, editando:false, colarAberto:false, confirmarExcluir:false,
-  hist:new Map(), histPedindo:new Set(), convites:new Map(), convPedindo:new Set(), histAberto:false, histInfo:undefined, imp:null,
+  hist:new Map(), histPedindo:new Set(), convites:new Map(), convPedindo:new Set(),
+  orcs:undefined, orcItens:new Map(), depara:new Map(), orcAberto:false, orcPend:null, orcImp:false, vinc:null, vincBusca:'', histAberto:false, histInfo:undefined, imp:null,
   refHist: (()=>{ try{ return localStorage.getItem('refHist') || 'ultima'; }catch(_){ return 'ultima'; } })() };
 
 /* ---------- histórico do UAU: referência de preço por item ---------- */
@@ -94,6 +95,77 @@ function refItem(it){
   if (typeof it.ultPreco==='number') return {fonte:'mapa', preco:it.ultPreco, data:it.ultData, fornecedor:it.ultFornecedor};
   return null;
 }
+/* ---------- orçamento das obras (coluna "ZR3 · Orçamento") ---------- */
+const semAcentoMin = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+const PARADAS = new Set(['de','da','do','das','dos','para','com','em','e','a','o','x','c','p','ou','na','no','tipo','ref']);
+function tokens(s){
+  const t = semAcentoMin(s).replace(/[º°ª]/g,' ').split(/[^a-z0-9.,/]+/).flatMap(w=>{
+    w = w.replace(/^[.,/]+|[.,/]+$/g,''); if (!w) return [];
+    const nums = w.match(/\d+(?:[.,]\d+)?/g) || [];          // 75mm -> 75mm + 75 ; 75x50mm -> 75x50mm + 75 + 50
+    return nums.length && nums.join('')!==w ? [w, ...new Set(nums)] : [w];
+  });
+  return t.filter(w=>!PARADAS.has(w));
+}
+function parecido(a, b){
+  const A = new Set(tokens(a)), B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  // palavra pesa mais; número pesa 1; "75mm" quase nada (o 75 já conta sozinho)
+  let s = 0; for (const w of A) if (B.has(w)) s += /^\d+(?:[.,]\d+)?$/.test(w) ? 1 : /\d/.test(w) ? 0.3 : 1.5;
+  return s / Math.sqrt(A.size * B.size);
+}
+async function todasLinhas(monta){
+  const out = [];
+  for (let i=0; ; i+=1000){
+    const {data, error} = await monta().range(i, i+999);
+    if (error) throw error;
+    out.push(...(data||[])); if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+const faltaTabela = e => /orcamento|depara|schema cache|does not exist|PGRST205/i.test((e && (e.message||e.code))||'');
+async function lerOrcamentos(){
+  try {
+    const [orcs, dp] = await Promise.all([
+      todasLinhas(()=>sb.from('orcamentos').select('*').order('nome')),
+      todasLinhas(()=>sb.from('depara_ic').select('ic, codigo'))]);
+    S.orcs = orcs; S.depara = new Map(dp.map(r=>[r.ic, r.codigo]));
+  } catch(e){ S.orcs = {erro: faltaTabela(e) ? 'falta-tabela' : (e.message||String(e))}; }
+  agendar();
+}
+function pedirOrcItens(oid){
+  if (!oid || S.orcItens.has(oid)) return;
+  S.orcItens.set(oid, 'carregando');
+  todasLinhas(()=>sb.from('orcamento_itens').select('codigo, grupo, descricao, unid, preco, qtde, total').eq('obra_id', oid).order('codigo'))
+    .then(rs=>{ S.orcItens.set(oid, new Map(rs.map(r=>[r.codigo, r]))); agendar(); })
+    .catch(e=>{ S.orcItens.delete(oid); toast('Não foi possível ler o orçamento: '+(e.message||e)); });
+}
+const listaOrcs = () => Array.isArray(S.orcs) ? S.orcs : [];
+const OBRA_PARADAS = new Set(['residencial','obra','material','materiais','studio','edificio','scp','ltda','me','zr3','empreendimentos','administradora','bens','comercial','marketing','r0','r1','r2','r3']);
+function obraDaCotacao(d){
+  const orcs = listaOrcs(); if (!orcs.length) return null;
+  if (d.orcamentoObra && orcs.some(o=>o.obra_id===d.orcamentoObra)) return d.orcamentoObra;
+  const tk = s => new Set(tokens(s).filter(w=>!OBRA_PARADAS.has(w)));
+  const alvo = tk([d.obra, d.empresa].join(' '));
+  let melhor = null, pts = 0;
+  for (const o of orcs){ const t = tk([o.nome, o.nome_planilha].join(' ')); let n = 0; for (const w of t) if (alvo.has(w)) n++; if (n > pts){ pts = n; melhor = o.obra_id; } }
+  return melhor;
+}
+/* preço orçado do item: pela ligação IC -> M.xx (vale para tudo) ou pelo código escolhido só nesta cotação */
+function orcItem(d, it){
+  const oid = obraDaCotacao(d); if (!oid) return null;
+  const k = icChave(it.insumo);
+  const cod = it.orcCodigo || (k ? S.depara.get(k) : null);
+  const deDepara = !it.orcCodigo && !!cod;
+  if (!cod) return {oid, semVinculo:true};
+  const mapa = S.orcItens.get(oid);
+  if (!(mapa instanceof Map)){ pedirOrcItens(oid); return {oid, cod, carregando:true}; }
+  const x = mapa.get(cod);
+  if (!x) return {oid, cod, deDepara, faltaNaObra:true};
+  return {oid, cod, deDepara, preco: x.preco==null ? null : Number(x.preco), unid:x.unid, descricao:x.descricao, unidDif: unidNorm(x.unid)!==unidNorm(it.unid)};
+}
+const orcUsavel = o => o && typeof o.preco==='number' && o.preco>0 && !o.unidDif;   // unidade diferente: mostra, mas não soma
+const orcTemPreco = o => o && typeof o.preco==='number' && o.preco>0;
+
 /* só vale para comparar quando a unidade bate e o preço não parece erro de cadastro */
 const refComparavel = r => r && typeof r.preco==='number' && r.preco>0 && !r.unidDif;
 
@@ -122,16 +194,21 @@ function modelo(d){
   }
   let melhor=null;
   for (const f of forns){ const pf=porForn[f.id]; if(pf.completo && (melhor==null || pf.total<porForn[melhor].total)) melhor=f.id; }
-  let totalEsc=0, econMax=0, econUlt=0, temUlt=false, semPreco=0, totalRef=0, itensRef=0;
+  let totalEsc=0, econMax=0, econUlt=0, temUlt=false, semPreco=0, totalRef=0, itensRef=0, totalOrc=0, itensOrc=0, escNoOrc=0, orcComEsc=0;
   for (const it of itens){ const pi=porItem[it.id];
     pi.ref = refItem(it);
+    pi.orc = orcItem(d, it);
+    if (orcUsavel(pi.orc)){ const vo = r2(pi.orc.preco*pi.q); totalOrc += vo; itensOrc++;
+      if (pi.esc!=null){ escNoOrc += r2(pi.pEsc*pi.q); orcComEsc += vo; } }
     if (refComparavel(pi.ref)){ totalRef += r2(pi.ref.preco*pi.q); itensRef++; }
     if (pi.esc==null){ semPreco++; continue; }
     const v = r2(pi.pEsc*pi.q); porForn[pi.esc].escSub += v; porForn[pi.esc].escItens++; totalEsc += v;
     econMax += r2(pi.max*pi.q) - v;
     if (refComparavel(pi.ref)){ temUlt=true; econUlt += r2(pi.ref.preco*pi.q) - v; } }
   for (const f of forns){ if(porForn[f.id].escItens) totalEsc += porForn[f.id].frete; }
-  return {itens, forns, preco, porItem, porForn, melhor, totalEsc, econMax, econUlt, temUlt, semPreco, totalRef, itensRef};
+  const obraOrc = obraDaCotacao(d), orcInfo = listaOrcs().find(o=>o.obra_id===obraOrc) || null;
+  return {itens, forns, preco, porItem, porForn, melhor, totalEsc, econMax, econUlt, temUlt, semPreco, totalRef, itensRef,
+    totalOrc, itensOrc, escNoOrc, orcComEsc, obraOrc, orcInfo};
 }
 
 /* ---------- gravação ---------- */
@@ -238,9 +315,11 @@ function viewLista(){
     el('span',{class:'esp'}),
     el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder:'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
+    el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras'),
     el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU'),
     el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação')
   ));
+  if (S.orcAberto) out.push(painelOrc());
   if (S.histAberto) out.push(painelHist());
   out.push(el('div',{class:'filtros', role:'group', 'aria-label':'Filtrar por situação'},
     [['abertas','Em andamento'],['cotando','Em cotação'],['aprovacao','Aguardando aprovação'],['aprovada','Aprovadas'],['pedido','Pedido feito'],['todas','Todas']]
@@ -376,6 +455,84 @@ async function importarHist(file){
   }
 }
 
+/* ---------- orçamentos das obras: importação da planilha (.xlsm) ---------- */
+const RX_COD_ORC = /^[A-Z]{1,2}\.\d{2}(\.\d{2}){0,3}$/;
+const RX_MAO_OBRA = /^\s*m[ãa]o[\s-]*de[\s-]*obra/i;
+const slugObra = s => semAcentoMin(s).replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'obra';
+function painelOrc(){
+  const p = el('section',{class:'painel'}, el('h3',{},'Orçamentos das obras (coluna ZR3 do mapa)'));
+  const orcs = S.orcs;
+  if (orcs===undefined) p.append(el('p',{class:'muted'},'Carregando…'));
+  else if (orcs.erro==='falta-tabela') p.append(el('div',{class:'aviso'}, 'Falta criar a parte de orçamentos no banco: rode o arquivo supabase/orcamento.sql no SQL Editor do Supabase.'));
+  else if (orcs.erro) p.append(el('div',{class:'aviso'}, 'Não foi possível ler: '+orcs.erro));
+  else if (!orcs.length) p.append(el('p',{class:'muted', style:'margin:0'}, 'Nenhum orçamento importado ainda.'));
+  else p.append(el('div',{class:'rolagem'}, el('table',{class:'lista'},
+    el('thead',{}, el('tr',{}, ['Obra','Planilha','Data','Itens de material','Total de material','Importado'].map((t,i)=>el('th',{class:i===3||i===4?'num':''}, t)))),
+    el('tbody',{}, orcs.map(o=>el('tr',{style:'cursor:default'},
+      el('td',{}, el('b',{}, o.nome)), el('td',{class:'small'}, o.nome_planilha||'', el('div',{class:'muted small'}, o.arquivo||'')),
+      el('td',{}, fmtData(o.data)), el('td',{class:'num'}, fmtQ(o.itens)), el('td',{class:'num'}, 'R$ '+fmtR(Number(o.total))),
+      el('td',{class:'small muted'}, fmtDH(o.importado_em), o.por_nome ? ' · '+o.por_nome : '')))))));
+  p.append(el('p',{class:'small muted'}, 'Escolha a planilha de orçamento da obra (.xlsm). O sistema lê a aba Insumos e guarda só MATERIAL: a mão de obra fica de fora. '
+    + 'Importar de novo a mesma obra troca os preços pelos da planilha nova. Em cada cotação, escolha a obra no topo da coluna "ZR3 · Orçamento".'));
+  const pend = S.orcPend;
+  if (pend){
+    const nome = el('input',{class:'busca', id:'orc-nome', 'data-k':'orc-nome', value:pend.nome, style:'width:200px'});
+    const existe = n => listaOrcs().find(o=>o.obra_id===slugObra(n));
+    p.append(el('div',{class:'aviso', style:'display:grid;gap:8px;background:var(--accent-soft);color:var(--ink)'},
+      el('div',{}, el('b',{}, pend.arquivo), ` · ${pend.nome_planilha||''} · ${fmtQ(pend.itens.length)} itens de material, total R$ ${fmtR(pend.total)}`,
+        pend.mo ? el('span',{class:'muted'}, ` (${pend.mo} itens de mão de obra ficaram de fora)`) : null),
+      el('div',{class:'barra'}, el('label',{class:'small'}, 'Nome da obra no sistema ', nome),
+        el('button',{class:'btn pri', disabled:S.orcImp, onclick:()=>confirmarOrc(nome.value)}, S.orcImp ? 'Importando…' : 'Importar'),
+        el('button',{class:'btn', disabled:S.orcImp, onclick:()=>{S.orcPend=null; render();}}, 'Cancelar'),
+        existe(pend.nome) ? el('span',{class:'small muted'}, `vai substituir o orçamento atual de ${existe(pend.nome).nome}`) : null)));
+  } else if (Array.isArray(orcs)){
+    const inp = el('input',{type:'file', accept:'.xlsm,.xlsx,.xls', hidden:true, onchange:e=>{ const f=e.target.files[0]; e.target.value=''; if(f) lerPlanilhaOrc(f); }});
+    p.append(el('div',{}, inp, el('button',{class:'btn pri', onclick:()=>inp.click()}, 'Importar planilha de orçamento')));
+  }
+  return p;
+}
+async function lerPlanilhaOrc(file){
+  try {
+    toast('Lendo a planilha…');
+    if (!window.XLSX) await carregarScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
+    const wb = XLSX.read(await file.arrayBuffer(), {type:'array'});
+    const nomeAba = wb.SheetNames.find(n=>semAcentoMin(n).trim()==='insumos');
+    if (!nomeAba) throw new Error('A planilha não tem a aba "Insumos".');
+    const linhas = XLSX.utils.sheet_to_json(wb.Sheets[nomeAba], {header:1, raw:true, defval:null});
+    const cel = (r,c) => (linhas[r-1]||[])[c];
+    const nomePlan = txtXls(cel(11,1));
+    const data = dataXls(cel(12,1));
+    const grupos = {}; const itens = []; let mo = 0, total = 0;
+    for (const r of linhas.slice(23)){
+      const cod = typeof r[0]==='string' ? r[0].trim() : '';
+      if (!RX_COD_ORC.test(cod)) continue;
+      const desc = txtXls(r[1]) || '';
+      const un = txtXls(r[2]);
+      if (!un){ grupos[cod] = desc; continue; }                     // linha sem unidade = cabeçalho de grupo
+      if (cod.startsWith('M.99') || RX_MAO_OBRA.test(desc)){ mo++; continue; }   // compras = só material
+      const g = cod.split('.').slice(0,2).join('.');
+      const it = {codigo:cod, grupo: grupos[g] ? `${g} ${grupos[g]}` : g, descricao:desc, unid:un, preco:numXls(r[3]), qtde:numXls(r[4]), total:numXls(r[5])};
+      itens.push(it); total += it.total || 0;
+    }
+    if (!itens.length) throw new Error('Não achei itens na aba Insumos (códigos M.xx a partir da linha 24).');
+    let nome = (nomePlan||file.name).replace(/^\s*residencial\s+/i,'').replace(/\s*-\s*R\d+\s*$/i,'').trim();
+    if (nome === nome.toUpperCase() && nome.length > 3) nome = nome.charAt(0) + nome.slice(1).toLowerCase();   // DUALITE -> Dualite
+    S.orcPend = {arquivo:file.name, nome_planilha:nomePlan, data, itens, total, mo, nome};
+    render();
+  } catch(e){ toast('Não foi possível ler a planilha: '+((e && e.message)||e)); }
+}
+async function confirmarOrc(nome){
+  nome = String(nome||'').trim(); if (!nome){ toast('Dê um nome para a obra.'); return; }
+  const pend = S.orcPend; if (!pend) return;
+  S.orcImp = true; render();
+  const {data:n, error} = await sb.rpc('orcamento_importar', {p_obra:{obra_id:slugObra(nome), nome, nome_planilha:pend.nome_planilha, arquivo:pend.arquivo, data:pend.data, por_nome:quem().porNome}, p_itens:pend.itens});
+  S.orcImp = false;
+  if (error){ toast(faltaTabela(error) ? 'Falta rodar o arquivo supabase/orcamento.sql no Supabase.' : 'Importação não concluída: '+error.message); render(); return; }
+  S.orcPend = null; S.orcItens.delete(slugObra(nome));
+  toast(`Orçamento de ${nome} importado: ${fmtQ(n)} itens de material.`);
+  await lerOrcamentos();
+}
+
 function formNova(){
   return el('form',{class:'painel', onsubmit:criar},
     el('h3',{},'Nova cotação'),
@@ -508,6 +665,8 @@ function folhaMapa(id,d,M,edit){
     el('th',{rowspan:'2', class:'th-ref'}, edit ? 'Última compra (do mapa)' : el('label',{class:'ref-sel'}, el('span',{class:'sr'},'Comparar com'),
       el('select',{'aria-label':'Comparar os preços com', title:'Histórico de compras do UAU', onchange:e=>{ S.refHist=e.target.value; try{localStorage.setItem('refHist',S.refHist);}catch(_){} render(); }},
         Object.entries(REFS).map(([k,r])=>{ const o=el('option',{value:k}, r.rot); if(k===refAtual()) o.selected=true; return o; })))));
+  const comZR3 = !edit;   // coluna do orçamento: só na leitura (na edição a tabela fica só com o que se digita)
+  if (comZR3) h1.append(el('th',{colspan:'2', class:'zr3'}, cabZR3(id, d, M)));
   for (const [ix,f] of forns.entries()){
     h1.append(el('th',{colspan:'2', class:'forn'}, edit
       ? el('div',{class:'fnome'}, campoTxt(f.nome, v=>salvar(id,{fornecedores:{[f.id]:{nome:v}}}), {k:'fn-'+f.id, ph:`Fornecedor ${ix+1}`}),
@@ -519,7 +678,7 @@ function folhaMapa(id,d,M,edit){
     const fid=novoId('f'); const ordem=Math.max(0,...forns.map(f=>f.ordem||0))+1;
     salvar(id,{fornecedores:{[fid]:{ordem, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}}, precos:{[fid]:{}}});
   }}, '+ Fornecedor')));
-  const h2 = el('tr',{class:'sub'}, forns.map(()=>[el('th',{},'Unitário'), el('th',{},'Total')]));
+  const h2 = el('tr',{class:'sub'}, comZR3 ? [el('th',{class:'zr3'},'Preço'), el('th',{class:'zr3'},'Total')] : null, forns.map(()=>[el('th',{},'Unitário'), el('th',{},'Total')]));
 
   const tb = el('tbody');
   itens.forEach((it,ix)=>{
@@ -539,6 +698,7 @@ function folhaMapa(id,d,M,edit){
       tr.append(el('td',{}, it.insumo||''), el('td',{class:'desc'}, it.descricao||el('span',{class:'muted'},'sem descrição')),
         el('td',{style:'text-align:center'}, it.unid||''), el('td',{class:'num'}, fmtQ(it.quant)));
       tr.append(celulaRef(it, pi.ref));
+      tr.append(...celulasZR3(id, d, it, pi));
     }
     for (const f of forns){
       const p = M.preco(f.id,it.id);
@@ -561,6 +721,7 @@ function folhaMapa(id,d,M,edit){
     }
     if (edit) tr.append(el('td',{}));
     tb.append(tr);
+    if (comZR3 && S.vinc && S.vinc.cot===id && S.vinc.item===it.id) tb.append(linhaVincular(id, d, it, M, 6+2+nF*2));
   });
   if (edit){
     tb.append(el('tr',{class:'add'}, el('td',{colspan:String(6+nF*2+1)},
@@ -575,7 +736,11 @@ function folhaMapa(id,d,M,edit){
   }
 
   const pe = el('tbody',{class:'pe'});
-  const linhaPe = (rot, fn, cls) => { const tr=el('tr',{class:cls||''}, el('th',{colspan:'6'}, rot)); for(const f of forns) tr.append(fn(f)); if(edit) tr.append(el('td',{})); pe.append(tr); };
+  const linhaPe = (rot, fn, cls) => { const tr=el('tr',{class:cls||''}, el('th',{colspan:'6'}, rot));
+    if (comZR3) tr.append(rot==='Total'
+      ? el('td',{colspan:'2', class:'num zr3 zr3-tot'}, M.itensOrc ? ['R$ '+fmtR(M.totalOrc), M.itensOrc<itens.length ? el('div',{class:'small muted', style:'font-weight:400'}, `orçado em ${M.itensOrc} de ${itens.length} itens`) : null] : '—')
+      : el('td',{colspan:'2', class:'zr3'}));
+    for(const f of forns) tr.append(fn(f)); if(edit) tr.append(el('td',{})); pe.append(tr); };
   linhaPe('Frete', f=> el('td',{colspan:'2', class:'num'}, edit ? campoNum(Number(f.frete)||0, v=>salvar(id,{fornecedores:{[f.id]:{frete:v??0}}}), {k:'ff-'+f.id, fmt:fmtR, ph:'Frete'}) : fmtR(Number(f.frete)||0)));
   linhaPe('Total', f=>{ const pf=porForn[f.id];
     return el('td',{colspan:'2', class:'num'+(M.melhor===f.id&&nF>1?' melhor':'')},
@@ -619,7 +784,9 @@ function mapaCartoes(id,d,M,podeEscolher){
       el('div',{class:'c-sub'}, [it.insumo, `${fmtQ(it.quant)} ${it.unid||''}`].filter(Boolean).join(' · ')),
       rf && rf.preco!=null ? el('div',{class:'c-ref'}, `${REFS[refAtual()].rot}: `, el('b',{}, 'R$ '+fmtU(rf.preco)),
         ` · ${[fmtData(rf.data), rf.fornecedor?curto(rf.fornecedor):''].filter(Boolean).join(' · ')}`,
-        rf.unidDif ? el('span',{class:'aviso-u'}, ` ⚠ no UAU é ${rf.unidHist}`) : !rf.unidDif && rf.suspeito ? el('span',{class:'aviso-u'}, ' ⚠ conferir') : null) : null);
+        rf.unidDif ? el('span',{class:'aviso-u'}, ` ⚠ no UAU é ${rf.unidHist}`) : !rf.unidDif && rf.suspeito ? el('span',{class:'aviso-u'}, ' ⚠ conferir') : null) : null,
+      orcTemPreco(pi.orc) ? el('div',{class:'c-ref c-orc'}, `Orçado (${(M.orcInfo||{}).nome||''}): `, el('b',{}, 'R$ '+fmtU(pi.orc.preco)), ` · total R$ ${fmtR(r2(pi.orc.preco*pi.q))} · ${pi.orc.cod}`,
+        pi.orc.unidDif ? el('span',{class:'aviso-u'}, ` ⚠ orçado em ${pi.orc.unid}`) : null) : null);
     for (const f of forns){
       const p = M.preco(f.id,it.id);
       const menor = p!=null && pi.min!=null && p===pi.min && nF>1, esc = pi.esc===f.id;
@@ -643,6 +810,88 @@ function mapaCartoes(id,d,M,podeEscolher){
           f.obsForn ? el('span',{class:'c-tot', style:'white-space:pre-wrap'}, f.obsForn) : null),
         el('span',{class:'c-pr'}, el('b',{}, 'R$ '+fmtR(pf.total)), !pf.completo && itens.length ? el('span',{class:'c-tot'}, `cotou ${pf.cot} de ${itens.length}`) : pf.frete ? el('span',{class:'c-tot'}, 'com frete R$ '+fmtR(pf.frete)) : null)); })));
   return box;
+}
+
+/* ---- coluna ZR3 · Orçamento ---- */
+function cabZR3(id, d, M){
+  const orcs = listaOrcs();
+  const titulo = el('div',{}, 'ZR3 · Orçamento');
+  if (S.orcs && S.orcs.erro==='falta-tabela') return [titulo, el('div',{class:'cod'}, 'falta rodar orcamento.sql')];
+  if (!orcs.length) return [titulo, el('div',{class:'cod'}, S.orcs===undefined ? 'carregando…' : 'nenhum orçamento importado')];
+  const sel = el('select',{class:'zr3-sel', 'aria-label':'Orçamento de qual obra', title:'Orçamento de qual obra', disabled: d.status==='pedido',
+    onchange:e=>salvar(id,{orcamentoObra:e.target.value}, 'Comparou com o orçamento de '+((orcs.find(o=>o.obra_id===e.target.value)||{}).nome||e.target.value))},
+    orcs.map(o=>{ const op=el('option',{value:o.obra_id}, o.nome); if(o.obra_id===M.obraOrc) op.selected=true; return op; }));
+  if (!M.obraOrc) sel.prepend(el('option',{value:'', selected:true}, 'escolha a obra'));
+  return [titulo, sel];
+}
+function celulasZR3(id, d, it, pi){
+  const o = pi.orc;
+  if (!o) return [el('td',{colspan:'2', class:'zr3 muted small', style:'text-align:center'}, '—')];
+  if (o.carregando) return [el('td',{colspan:'2', class:'zr3 muted small', style:'text-align:center'}, '…')];
+  const abrir = ()=>{ S.vinc = {cot:id, item:it.id}; S.vincBusca=''; render(); };
+  if (o.semVinculo) return [el('td',{colspan:'2', class:'zr3', style:'text-align:center'},
+    el('button',{class:'btn mini', title:'Ligar este item a um item da planilha de orçamento', onclick:abrir}, 'Vincular'))];
+  const tirar = el('button',{class:'x', title: o.deDepara ? `Desfazer a ligação ${icChave(it.insumo)} → ${o.cod} (vale para todas as cotações)` : 'Desfazer a ligação deste item', 'aria-label':'Desfazer ligação com o orçamento',
+    onclick:()=>desvincular(id, it, o)}, '×');
+  if (o.faltaNaObra) return [el('td',{colspan:'2', class:'zr3 small', style:'text-align:center'},
+    el('span',{class:'muted'}, `${o.cod} não está no orçamento desta obra`), ' ', el('button',{class:'link', onclick:abrir}, 'trocar'), tirar)];
+  const dica = `${o.cod} · ${o.descricao||''} (${o.unid||'—'})`;
+  return [
+    el('td',{class:'num zr3', title:dica},
+      o.preco==null ? '—' : fmtU(o.preco),
+      el('span',{class:'zr3-cod'}, el('button',{class:'link', title:'Trocar o item do orçamento', onclick:abrir}, o.cod), tirar),
+      o.unidDif ? el('span',{class:'aviso-u'}, `⚠ orçado em ${o.unid}`) : null),
+    el('td',{class:'num zr3', title: o.unidDif ? 'Unidade do orçamento diferente da cotação: não entra no total' : dica}, o.preco==null || o.unidDif ? '—' : fmtR(r2(o.preco*pi.q)))];
+}
+function linhaVincular(id, d, it, M, cols){
+  const oid = M.obraOrc, mapa = S.orcItens.get(oid);
+  const fechar = ()=>{ S.vinc=null; render(); };
+  const caixa = el('div',{class:'vinc'});
+  const busca = el('input',{class:'busca', type:'search', 'data-k':'vinc-busca', placeholder:'Procurar no orçamento (descrição ou código M.xx)', value:S.vincBusca,
+    oninput:e=>{ S.vincBusca=e.target.value; agendar(); }});
+  caixa.append(el('div',{class:'barra'},
+    el('b',{}, `Ligar "${it.descricao||'item'}" (${it.unid||'—'}) ao orçamento de ${(M.orcInfo||{}).nome||oid}`),
+    el('span',{class:'esp'}), busca, el('button',{class:'btn mini', onclick:fechar}, 'Fechar')));
+  if (!(mapa instanceof Map)){ caixa.append(el('p',{class:'muted'},'Carregando o orçamento…')); pedirOrcItens(oid); }
+  else {
+    const q = S.vincBusca.trim();
+    const alvo = q || it.descricao || '';
+    const qt = tokens(q);
+    let cands = [...mapa.values()].map(x=>({x, s: parecido(alvo, x.descricao) + (unidNorm(x.unid)===unidNorm(it.unid) ? 0.15 : 0) - (x.preco==null ? 0.3 : 0)
+        + (q && x.codigo.toLowerCase().startsWith(q.toLowerCase()) ? 2 : 0)}))
+      .filter(c=> q ? (qt.every(w=>semAcentoMin(c.x.descricao).includes(w)) || c.x.codigo.toLowerCase().startsWith(q.toLowerCase())) : c.s>0.15);
+    cands.sort((a,b)=>b.s-a.s); cands = cands.slice(0, 10);
+    if (!cands.length) caixa.append(el('p',{class:'muted small'}, q ? 'Nada encontrado com esse texto.' : 'Nenhum item parecido. Procure pelo nome ou pelo código.'));
+    else caixa.append(el('div',{class:'vinc-lista'}, cands.map(({x})=>el('button',{class:'vinc-op', onclick:()=>vincular(id, it, x.codigo)},
+      el('span',{class:'vc'}, x.codigo), el('span',{class:'vd'}, x.descricao), el('span',{class:'vu'+(unidNorm(x.unid)!==unidNorm(it.unid)?' dif':'')}, x.unid||'—'),
+      el('span',{class:'vp'}, x.preco==null?'—':'R$ '+fmtU(Number(x.preco)))))));
+    caixa.append(el('p',{class:'small muted', style:'margin:6px 0 0'}, icChave(it.insumo)
+      ? `A ligação ${icChave(it.insumo)} → código do orçamento fica gravada e vale para as próximas cotações e para todas as obras.`
+      : 'Este item não tem código IC: a ligação vale só nesta cotação.'));
+  }
+  return el('tr',{class:'vinc-tr'}, el('td',{colspan:String(cols)}, caixa));
+}
+async function vincular(id, it, codigo){
+  const k = icChave(it.insumo);
+  if (k){
+    const {error} = await sb.from('depara_ic').upsert({ic:k, codigo, por_nome:quem().porNome, em:new Date().toISOString()});
+    if (error){ toast(faltaTabela(error) ? 'Falta rodar o arquivo supabase/orcamento.sql no Supabase.' : msgErro(error)); return; }
+    S.depara.set(k, codigo);
+    if (it.orcCodigo) salvar(id, {itens:{[it.id]:{orcCodigo:null}}});
+    salvar(id, {}, `Ligou ${k} ao item ${codigo} do orçamento`);
+  } else {
+    await salvar(id, {itens:{[it.id]:{orcCodigo:codigo}}}, `Ligou "${it.descricao||'item'}" ao item ${codigo} do orçamento`);
+  }
+  S.vinc = null; render();
+}
+async function desvincular(id, it, o){
+  if (o.deDepara){
+    const k = icChave(it.insumo);
+    const {error} = await sb.from('depara_ic').delete().eq('ic', k);
+    if (error){ toast(msgErro(error)); return; }
+    S.depara.delete(k); salvar(id, {}, `Desfez a ligação ${k} → ${o.cod}`);
+  } else salvar(id, {itens:{[it.id]:{orcCodigo:null}}}, 'Desfez a ligação com o orçamento');
+  render();
 }
 
 function celulaRef(it, r){
@@ -712,6 +961,14 @@ function painelResumo(d,M){
   if (usados.length) ls.append(el('div',{class:'l total'}, el('span',{},'Total da compra'), el('span',{class:'num'}, 'R$ '+fmtR(M.totalEsc))));
   if (M.semPreco) ls.append(el('div',{class:'l ruim small'}, el('span',{}, `${M.semPreco} ${M.semPreco>1?'itens':'item'} sem nenhum preço`)));
   if (usados.length && M.forns.length>1) ls.append(el('div',{class:'l small'}, el('span',{class:'muted'},'Economia frente ao maior preço de cada item'), el('span',{class:'num bom'}, 'R$ '+fmtR(M.econMax))));
+  if (M.itensOrc){
+    ls.append(el('div',{class:'l small'}, el('span',{class:'muted'}, `Orçamento da obra (${(M.orcInfo||{}).nome||M.obraOrc})`+(M.itensOrc<M.itens.length?` · ${M.itensOrc} de ${M.itens.length} itens`:'')),
+      el('span',{class:'num'}, 'R$ '+fmtR(M.totalOrc))));
+    if (M.orcComEsc > 0){ const dif = M.escNoOrc - M.orcComEsc, pc = dif/M.orcComEsc*100;
+      ls.append(el('div',{class:'l small'}, el('span',{class:'muted'}, 'Compra × orçado'+(M.itensOrc<M.itens.length?' (nos itens orçados)':'')),
+        el('span',{class:'num '+(dif<=0.005?'bom':'ruim')}, Math.abs(dif)<0.005 ? 'igual ao orçado'
+          : `R$ ${fmtR(Math.abs(dif))} ${dif<0?'abaixo':'acima'} (${(pc>0?'+':'')+pc.toLocaleString('pt-BR',{maximumFractionDigits:1})}%)`))); }
+  }
   if (M.itensRef) ls.append(el('div',{class:'l small'}, el('span',{class:'muted'}, `Pelo histórico (${REFS[refAtual()].rot.toLowerCase()})`+(M.itensRef<M.itens.length?` · ${M.itensRef} de ${M.itens.length} itens`:'')),
     el('span',{class:'num'}, 'R$ '+fmtR(M.totalRef))));
   if (usados.length && M.temUlt){ const pos=M.econUlt>=0.005, neg=M.econUlt<=-0.005;
@@ -946,7 +1203,7 @@ function montarPDF(d,M,fs){
   const {jsPDF} = window.jspdf;
   const pdf = new jsPDF({orientation:'landscape', unit:'mm', format:'a4'});
   const W=297, m=8;
-  const AZUL=[27,42,78], TINTA=[20,29,51], CINZA=[90,101,128], VERDE=[28,119,75], VERDE_F=[220,241,229], FUNDO=[245,247,250];
+  const AZUL=[27,42,78], TINTA=[20,29,51], CINZA=[90,101,128], VERDE=[28,119,75], VERDE_F=[220,241,229], FUNDO=[245,247,250], ZR3_F=[234,240,248];
   pdf.setDrawColor(...AZUL); pdf.setLineWidth(0.5); pdf.rect(m,m,17,9);
   pdf.setTextColor(...AZUL); pdf.setFont('helvetica','bold'); pdf.setFontSize(12); pdf.text('ZR3', m+8.5, m+6.3, {align:'center'});
   pdf.setTextColor(...TINTA); pdf.setFontSize(14); pdf.text(`Mapa de Cotação nº ${d.numero}`, m+21, m+4.8);
@@ -959,8 +1216,9 @@ function montarPDF(d,M,fs){
   const nF = M.forns.length;
   const head = [
     [{content:'#',rowSpan:2},{content:'Insumo',rowSpan:2},{content:'Descrição',rowSpan:2},{content:'Un',rowSpan:2},{content:'Qtd',rowSpan:2},{content:REFS[refAtual()].rot,rowSpan:2},
+      {content:'ZR3 · Orçamento'+(M.orcInfo?'\n'+M.orcInfo.nome:''), colSpan:2, styles:{fillColor:ZR3_F}},
       ...M.forns.map((f,i)=>({content:(f.nome||f.nomeInformado||`Fornecedor ${i+1}`)+(f.codigo?`  (cód. ${f.codigo})`:''), colSpan:2}))],
-    M.forns.flatMap(()=>[{content:'Unitário'},{content:'Total'}])
+    [{content:'Preço', styles:{fillColor:ZR3_F}},{content:'Total', styles:{fillColor:ZR3_F}}, ...M.forns.flatMap(()=>[{content:'Unitário'},{content:'Total'}])]
   ];
   const body = [];
   M.itens.forEach((it,ix)=>{
@@ -968,6 +1226,9 @@ function montarPDF(d,M,fs){
     const rf = pi.ref;
     const row = [String(ix+1), it.insumo||'', it.descricao||'', it.unid||'', fmtQ(it.quant),
       rf && rf.preco!=null ? `${fmtU(rf.preco)}\n${[fmtData(rf.data), rf.fornecedor?curto(rf.fornecedor):''].filter(Boolean).join(' ')}${rf.unidDif?`\n(no UAU em ${rf.unidHist})`:''}` : '—'];
+    const oc = pi.orc, okOrc = orcUsavel(oc);
+    row.push({content: orcTemPreco(oc) ? `${fmtU(oc.preco)}\n${oc.cod}${oc.unidDif?` (orçado em ${oc.unid})`:''}` : '—', styles:{halign:'right', fillColor:ZR3_F, textColor:CINZA}});
+    row.push({content: okOrc ? fmtR(r2(oc.preco*pi.q)) : '—', styles:{halign:'right', fillColor:ZR3_F, textColor:CINZA}});
     for (const f of M.forns){
       const p = M.preco(f.id,it.id);
       const menor = p!=null && p===pi.min && nF>1, esc = pi.esc===f.id;
@@ -978,18 +1239,20 @@ function montarPDF(d,M,fs){
     body.push(row);
   });
   const rot = t => ({content:t, colSpan:6, styles:{halign:'right', fontStyle:'bold', fillColor:FUNDO, textColor:CINZA}});
-  body.push([rot('Frete'), ...M.forns.map(f=>({content:fmtR(Number(f.frete)||0), colSpan:2, styles:{halign:'right', fillColor:FUNDO}}))]);
-  body.push([rot('TOTAL'), ...M.forns.map(f=>{ const pf=M.porForn[f.id], b=M.melhor===f.id&&nF>1;
+  const zr3Vazio = () => ({content:'', colSpan:2, styles:{fillColor:ZR3_F}});
+  body.push([rot('Frete'), zr3Vazio(), ...M.forns.map(f=>({content:fmtR(Number(f.frete)||0), colSpan:2, styles:{halign:'right', fillColor:FUNDO}}))]);
+  body.push([rot('TOTAL'), {content: M.itensOrc ? 'R$ '+fmtR(M.totalOrc)+(M.itensOrc<M.itens.length?`\n(${M.itensOrc} de ${M.itens.length} itens)`:'') : '—', colSpan:2, styles:{halign:'right', fontStyle:'bold', fontSize:fs+1, fillColor:ZR3_F, textColor:CINZA}},
+    ...M.forns.map(f=>{ const pf=M.porForn[f.id], b=M.melhor===f.id&&nF>1;
     return {content:'R$ '+fmtR(pf.total)+(pf.completo||!M.itens.length?'':`\n(cotou ${pf.cot} de ${M.itens.length})`), colSpan:2, styles:{halign:'right', fontStyle:'bold', fontSize:fs+1, fillColor:b?VERDE_F:[255,255,255], textColor:b?VERDE:TINTA}}; })]);
   for (const [k,t] of [['pagamento','Pagamento'],['entrega','Entrega'], M.forns.some(f=>f.validade) ? ['validade','Validade'] : null, ['contato','Contato'],['pedido','Nº do pedido']].filter(Boolean))
-    body.push([rot(t), ...M.forns.map(f=>({content:f[k]||'—', colSpan:2, styles:{halign:'center', fillColor:FUNDO}}))]);
+    body.push([rot(t), zr3Vazio(), ...M.forns.map(f=>({content:f[k]||'—', colSpan:2, styles:{halign:'center', fillColor:FUNDO}}))]);
 
   pdf.autoTable({
     startY: m+13, head, body, theme:'grid', margin:{left:m, right:m, bottom:6},
     styles:{font:'helvetica', fontSize:fs, cellPadding:{top:0.9,bottom:0.9,left:1.2,right:1.2}, lineColor:[205,211,223], lineWidth:0.1, textColor:TINTA, overflow:'linebreak', valign:'middle'},
     headStyles:{fillColor:[236,239,244], textColor:TINTA, fontStyle:'bold', halign:'center', fontSize:fs},
     columnStyles:{0:{cellWidth:6, halign:'center'}, 1:{cellWidth:15}, 2:{cellWidth:'auto', minCellWidth:40}, 3:{cellWidth:8, halign:'center'}, 4:{cellWidth:11, halign:'right'}, 5:{cellWidth:22, halign:'right', textColor:CINZA}},
-    didParseCell: data => { if (data.section==='head' && data.row.index===1){ data.cell.styles.fillColor=[255,255,255]; data.cell.styles.textColor=CINZA; } }
+    didParseCell: data => { if (data.section==='head' && data.row.index===1){ data.cell.styles.fillColor = (data.column.index===6||data.column.index===7) ? ZR3_F : [255,255,255]; data.cell.styles.textColor=CINZA; } }
   });
   let y = pdf.lastAutoTable.finalY + 5;
   const usados = M.forns.filter(f=>M.porForn[f.id].escItens);
@@ -1000,6 +1263,7 @@ function montarPDF(d,M,fs){
   const ex = [];
   if (usados.length && nF>1) ex.push(`Economia frente ao maior preço de cada item: R$ ${fmtR(M.econMax)}`);
   const rotRef = refAtual()==='ultima' ? 'da última compra' : 'do '+REFS[refAtual()].rot.toLowerCase();
+  if (M.orcComEsc > 0){ const dif = M.escNoOrc - M.orcComEsc; ex.push(`Orçamento ${(M.orcInfo||{}).nome||''}: R$ ${fmtR(M.totalOrc)} · compra ${Math.abs(dif)<0.005?'igual ao orçado':`R$ ${fmtR(Math.abs(dif))} ${dif<0?'abaixo':'acima'} do orçado`}`); }
   if (M.itensRef) ex.push(`Pelo histórico do UAU (${REFS[refAtual()].rot.toLowerCase()}): R$ ${fmtR(M.totalRef)}`+(M.itensRef<M.itens.length?` em ${M.itensRef} de ${M.itens.length} itens`:''));
   if (usados.length && M.temUlt) ex.push(M.econUlt>=0 ? `R$ ${fmtR(M.econUlt)} abaixo ${rotRef}` : `R$ ${fmtR(-M.econUlt)} acima ${rotRef}`);
   if (ex.length){ y += fs*0.5; pdf.text(ex.join('    ·    '), m, y); }
@@ -1046,12 +1310,12 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; pararDeOuvir(); render(); return; }
   const nome = (u.user_metadata && u.user_metadata.nome) || '';
   const mudou = !S.me || S.me.id!==u.id;
   S.me = {id:u.id, email:u.email, nome};
   S.pedirNome = !nome;
-  if (mudou){ carregar(); ouvir(); }
+  if (mudou){ carregar(); ouvir(); lerOrcamentos(); }
   render();
 }
 

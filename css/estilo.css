@@ -231,3 +231,26 @@ button.c-forn:active{background:var(--surface-2)}
 .acoes-link{display:flex;gap:6px;flex-wrap:wrap}
 .mapa .via-link{color:var(--good);font-weight:600}
 .mapa .marca-it{display:block;font-size:10.5px;color:var(--muted);font-weight:400}
+
+/* coluna ZR3 · Orçamento */
+.mapa th.zr3,.mapa td.zr3{background:#EEF3FA}
+.mapa thead th.zr3{min-width:150px;color:var(--brand)}
+.mapa .zr3-sel{font:inherit;font-size:12px;font-weight:600;color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:2px 4px;margin-top:3px;max-width:150px}
+.mapa td.zr3{color:var(--muted)}
+.mapa td.zr3-tot{color:var(--brand);font-weight:700}
+.mapa .zr3-cod{display:flex;justify-content:flex-end;align-items:center;gap:2px;font-size:10.5px}
+.mapa .zr3-cod .link{font-size:10.5px;color:var(--muted)}
+.vinc-tr > td{background:var(--accent-soft)!important;padding:10px!important}
+.vinc{display:grid;gap:8px}
+.vinc .busca{width:320px}
+.vinc-lista{display:grid;gap:4px}
+.vinc-op{display:grid;grid-template-columns:96px 1fr 52px 110px;gap:10px;align-items:center;text-align:left;font:inherit;font-size:13px;color:var(--ink);
+  background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer}
+.vinc-op:hover{border-color:var(--accent);background:#fff}
+.vinc-op .vc{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+.vinc-op .vu{text-align:center;color:var(--muted)}
+.vinc-op .vu.dif{color:var(--warn);font-weight:600}
+.vinc-op .vp{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.c-orc{color:var(--brand)}
+.vinc{position:sticky;left:0;max-width:min(860px,88vw)}
+.vinc .barra b{flex:1 1 260px}
