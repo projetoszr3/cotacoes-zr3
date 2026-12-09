@@ -238,7 +238,7 @@ function salvar(id, patch, log){
 /* ---------- render com foco preservado ---------- */
 let rafPend=false;
 function agendar(){ if(rafPend) return; rafPend=true; requestAnimationFrame(()=>{rafPend=false; render();}); }
-window.addEventListener('hashchange', ()=>{ S.editando=false; S.colarAberto=false; S.confirmarExcluir=false; render(); window.scrollTo(0,0); });
+window.addEventListener('hashchange', ()=>{ S.leitura=null; S.editando=false; S.colarAberto=false; S.confirmarExcluir=false; render(); window.scrollTo(0,0); });
 
 function render(){
   const app = document.getElementById('app');
@@ -544,7 +544,9 @@ function formNova(){
       el('label',{},'Empresa', el('input',{id:'n-empresa', placeholder:'Ex.: SPE do empreendimento'})),
       el('label',{},'Obra', el('input',{id:'n-obra', placeholder:'Ex.: Studio G8 - Obra (material)'})),
     ),
-    el('div',{class:'barra', style:'margin-top:12px'}, el('span',{class:'muted small'},'Começa com 3 fornecedores em branco. Dá para colar os itens do Excel ou do UAU depois.'), el('span',{class:'esp'}), el('button',{class:'btn pri', type:'submit'},'Criar e lançar preços')));
+    el('div',{class:'barra', style:'margin-top:12px'}, el('span',{class:'muted small'},'Começa com 3 fornecedores em branco. Dá para colar os itens do Excel ou do UAU depois.'), el('span',{class:'esp'}),
+      (()=>{ const inp = el('input',{type:'file', accept:'application/pdf,.pdf', hidden:true, onchange:e=>{ const fl=e.target.files[0]; e.target.value=''; if(fl) criarDeMapa(fl); }});
+        return [inp, el('button',{class:'btn', type:'button', title:'O "Mapa de Cotação" do UAU em PDF: cria a cotação com nº, data, obra e todos os itens', onclick:()=>inp.click()}, 'Criar pelo PDF do mapa do UAU')]; })(), el('button',{class:'btn pri', type:'submit'},'Criar e lançar preços')));
 }
 async function criar(e){
   e.preventDefault();
@@ -613,6 +615,7 @@ function viewDetalhe(id){
 
   pedirConvites(id);
   out.push(folhaMapa(id,d,M,edit));
+  if (S.leitura && S.leitura.id===id) out.push(painelLeitura(id,d,M));
   out.push(el('div',{class:'grade'}, painelResumo(d,M), painelLinks(id,d,M), painelAprovacao(id,d), painelPedidos(id,d,M), painelAnexos(id,d,M)));
 
   const obs = el('section',{class:'painel'}, el('h3',{},'Observações'));
@@ -1005,7 +1008,7 @@ function painelPedidos(id,d,M){
 }
 function painelAnexos(id,d,M){
   const p = el('section',{class:'painel anexos'}, el('h3',{},'Orçamentos recebidos (PDF)'),
-    el('p',{class:'dica-arrastar', style:'margin:-4px 0 0'}, 'Arraste o PDF do WhatsApp Web ou da pasta Downloads para cima do fornecedor.'));
+    el('p',{class:'dica-arrastar', style:'margin:-4px 0 0'}, 'Arraste o PDF do WhatsApp Web ou da pasta Downloads para cima do fornecedor. Depois, "Ler preços" preenche a coluna dele.'));
   const anexos = d.anexos||{};
   if (!M.forns.length) p.append(el('p',{class:'muted'},'Sem fornecedores.'));
   for (const f of M.forns){
@@ -1015,6 +1018,7 @@ function painelAnexos(id,d,M){
       el('div',{class:'barra'}, el('b',{}, f.nome?curto(f.nome):'Fornecedor'), el('span',{class:'esp'}), inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ Anexar')),
       lista.length ? el('ul',{}, lista.map(a=>el('li',{}, '📄',
           el('a',{class:'link', href:'#', onclick:e=>{e.preventDefault(); abrirAnexo(a);}}, a.nome||'arquivo'),
+          d.status==='cotando' && /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'') ? el('button',{class:'btn mini', title:'Lê quantidade e preço de cada linha e liga aos itens da cotação', disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>lerAnexo(id,f,a)}, 'Ler preços') : null,
           el('button',{class:'x', title:'Tirar anexo', 'aria-label':'Tirar anexo', onclick:()=>tirarAnexo(id,f,a)},'×'))))
         : el('span',{class:'small muted'}, 'Nenhum arquivo.'));
     caixa.addEventListener('dragover', e=>{ e.preventDefault(); caixa.classList.add('solta'); });
@@ -1023,6 +1027,303 @@ function painelAnexos(id,d,M){
     p.append(caixa);
   }
   return p;
+}
+
+/* ---------- PDF: mapa do UAU (cria a cotação) e orçamento do fornecedor (lê os preços) ---------- */
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+let pdfjsP = null, tessP = null;
+function carregarPdfjs(){
+  if (!pdfjsP) pdfjsP = import(PDFJS+'pdf.min.mjs').then(m=>{ m.GlobalWorkerOptions.workerSrc = PDFJS+'pdf.worker.min.mjs'; return m; }).catch(e=>{ pdfjsP=null; throw e; });
+  return pdfjsP;
+}
+function carregarTesseract(){
+  if (!tessP) tessP = (window.Tesseract ? Promise.resolve() : carregarScript(TESS)).then(()=>window.Tesseract).catch(e=>{ tessP=null; throw e; });
+  return tessP;
+}
+async function abrirPdf(buf){ const lib = await carregarPdfjs(); return lib.getDocument({data:new Uint8Array(buf)}).promise; }
+async function textoPaginas(pdf){
+  const out = [];
+  for (let n=1; n<=pdf.numPages; n++){
+    const tc = await (await pdf.getPage(n)).getTextContent();
+    out.push(tc.items.filter(i=>i.str && i.str.trim()).map(i=>({s:i.str.trim(), x:i.transform[4], y:i.transform[5], w:i.width||0})));
+  }
+  return out;
+}
+/* Junta os pedaços de texto do PDF em linhas (mesma altura), com 2 espaços onde há vão entre colunas. */
+function linhasDoTexto(paginas){
+  const out = [];
+  for (const its of paginas){
+    const ord = its.slice().sort((a,b)=>b.y-a.y || a.x-b.x);
+    let lin = [];
+    const fecha = ()=>{ if(!lin.length) return; lin.sort((a,b)=>a.x-b.x); let s='', fim=null;
+      for (const i of lin){ s += fim==null ? i.s : (i.x-fim > 6 ? '  ' : ' ') + i.s; fim = i.x + (i.w || i.s.length*4); }
+      out.push(s); lin=[]; };
+    for (const i of ord){ if (lin.length && Math.abs(lin[0].y-i.y) > 2.5) fecha(); lin.push(i); }
+    fecha();
+  }
+  return out;
+}
+
+/* Mapa de Cotação impresso pelo UAU -> dados da cotação. paginas = [[{s,x,y,w}]] */
+function montarMapaUAU(paginas){
+  const todos = paginas.flat();
+  const achar = re => todos.find(i=>re.test(i.s));
+  const aoLado = re => { const r = achar(re); if (!r) return ''; const v = todos.filter(i=>i!==r && Math.abs(i.y-r.y)<3 && i.x>r.x).sort((a,b)=>a.x-b.x)[0]; return v ? v.s : ''; };
+  const nc = achar(/^N[ºo°]\s*Cota/i);
+  const itens = [];
+  for (const its of paginas){
+    const h = re => its.find(i=>re.test(i.s));
+    const hIns = h(/^Insumo$/i), hUn = h(/^Unid/i), hQt = h(/^Quant/i);
+    if (!hIns || !hUn || !hQt) continue;
+    const hPo = h(/^Pr\.?\s*Or/i), hUlt = h(/^PRE[CÇ]O\s+[UÚ]LTIMA/i), hForn = h(/^FORNECEDOR/i);
+    const fimY = (h(/^Total P[aá]g/i) || h(/^Obra\s*\//i) || {y:-1}).y;
+    const xPo = hPo ? hPo.x : hQt.x+40;
+    const hItem = h(/^Item$/i);
+    const ehCod = i => Math.abs(i.x-hIns.x) < 15 && /^[A-Z]{0,4}\d{2,}$/i.test(i.s);
+    // cada linha começa no nº do item (coluna "Item"); a linha de FRETE do UAU não tem insumo e fica fora
+    const ancoras = its.filter(i=>i.y < hIns.y-5 && i.y > fimY+2 && (hItem ? i.x < hIns.x-3 && Math.abs(i.x-hItem.x) < 15 && /^\d+$/.test(i.s) : ehCod(i))).sort((a,b)=>b.y-a.y);
+    ancoras.forEach((a,k)=>{
+      const baixo = Math.max(k+1 < ancoras.length ? ancoras[k+1].y+2 : fimY+2, a.y-13);
+      const bloco = its.filter(i=>i.y <= a.y+2 && i.y > baixo);
+      const naLinha = bloco.filter(i=>Math.abs(i.y-a.y) < 3);
+      const cod = naLinha.find(ehCod);
+      if (!cod) return;
+      const descricao = bloco.filter(i=>i.x >= Math.max(cod.x+cod.w, cod.x+20) && i.x < hUn.x-3).sort((p,q)=>q.y-p.y || p.x-q.x).map(i=>i.s).join(' ').replace(/\s+/g,' ').trim();
+      const un = naLinha.find(i=>i.x >= hUn.x-5 && i.x < hQt.x-10);
+      const qt = naLinha.find(i=>i.x >= hUn.x+15 && i.x < xPo+5 && /^[\d.]+,\d+$/.test(i.s));
+      const it = {insumo:cod.s.toUpperCase(), descricao, unid:(un ? un.s : 'UN').toUpperCase(), quant: qt ? parseNum(qt.s) : 0};
+      if (hUlt){
+        const p = naLinha.find(i=>i.x >= hUlt.x-5 && i.x < hUlt.x+70 && /^[\d.]+,\d+$/.test(i.s));
+        const dt = naLinha.find(i=>/^\d{2}\/\d{2}\/\d{4}$/.test(i.s));
+        const fo = hForn ? naLinha.filter(i=>i.x >= hForn.x-5).map(i=>i.s).join(' ') : '';
+        if (p && parseNum(p.s) > 0){ it.ultPreco = parseNum(p.s); if (dt) it.ultData = dataXls(dt.s); if (fo) it.ultFornecedor = fo; }
+      }
+      if (it.descricao) itens.push(it);
+    });
+  }
+  if (!itens.length) return null;
+  const op = achar(/^Obra\s*\/\s*Pedidos/i);
+  const obraTxt = op ? (todos.filter(i=>i.y < op.y-3 && i.y > op.y-16 && Math.abs(i.x-op.x) < 30)[0] || {}).s || '' : '';
+  const ct = achar(/^Contato:/i);
+  return {
+    numero: parseInt(aoLado(/^N[ºo°]\s*Cota/i),10) || null,
+    data: dataXls(aoLado(/^Data Cota/i)),
+    empresa: nc ? ((todos.filter(i=>Math.abs(i.y-nc.y)<3 && i.x < nc.x-100).sort((a,b)=>a.x-b.x)[0]) || {}).s || '' : '',
+    obra: obraTxt.replace(/:\s*[\d ,]+$/,'').replace(/^\d+[A-Z]*-\s*/i,'').trim(),
+    comprador: ct ? ct.s.replace(/^Contato:\s*/i,'').trim() : '',
+    itens };
+}
+function assuntoDosItens(itens){
+  const cont = new Map();
+  for (const it of itens){ const w = semAcentoMin(it.descricao).split(/[^a-z]+/).find(x=>x.length>2); if (w) cont.set(w, (cont.get(w)||0)+1); }
+  const top = [...cont.entries()].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([w])=>w[0].toUpperCase()+w.slice(1));
+  return top.length ? top.join(', ') + (cont.size>3 ? ' e outros' : '') : 'Importada do UAU';
+}
+async function criarDeMapa(file){
+  try {
+    toast('Lendo o mapa do UAU…');
+    const pdf = await abrirPdf(await file.arrayBuffer());
+    const m = montarMapaUAU(await textoPaginas(pdf));
+    if (!m){ toast('Não achei itens de "Mapa de Cotação" do UAU neste PDF.'); return; }
+    const ja = m.numero && [...S.docs.entries()].find(([,d])=>Number(d.numero)===m.numero);
+    if (ja){ toast(`A cotação nº ${m.numero} já existe. Abri ela.`); S.novaAberta=false; location.hash='cot-'+ja[0]; return; }
+    const id = novoId('c'), agora = new Date().toISOString();
+    const forn = {}, precos = {}, itens = {};
+    for (let i=1;i<=3;i++){ const fid=novoId('f')+i; forn[fid]={ordem:i, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}; precos[fid]={}; }
+    m.itens.forEach((it,k)=>{ itens[novoId('i')+k] = Object.assign({ordem:k+1}, it); });
+    const doc = { numero: m.numero || proxNumero(), data: m.data || hoje(), comprador: m.comprador || ((S.me&&S.me.nome)||''), assunto: assuntoDosItens(m.itens),
+      empresa: m.empresa, obra: m.obra, observacoes:'', status:'cotando', itens, fornecedores:forn, precos, escolha:{}, aprovacoes:{}, anexos:{},
+      criadoPor:quem().por, criadoEm:agora, atualizadoEm:agora, historico:[Object.assign({em:agora, texto:`Criou pelo mapa do UAU (${file.name}, ${m.itens.length} itens)`}, quem())] };
+    const {error} = await sb.from('cotacoes').insert({id, doc});
+    if (error){ toast(msgErro(error)); return; }
+    S.docs.set(id, doc); S.novaAberta=false; location.hash='cot-'+id;
+    toast(`Cotação nº ${doc.numero} criada com ${m.itens.length} itens. Anexe o PDF de cada fornecedor e clique em "Ler preços".`);
+  } catch(e){ toast('Não foi possível ler o PDF: '+(e.message||e)); }
+}
+
+/* Linhas de produto do orçamento do fornecedor: termina com quantidade, preço unitário e total (com ou sem R$). */
+const RX_NUM_BR = /^(?:R\$)?(\d{1,3}(?:\.\d{3})+|\d+),(\d{1,6})$/;
+function linhasFornecedor(texto){
+  const linhas = [], fim = {};
+  for (const bruta of String(texto||'').split(/\r?\n/)){
+    const l = bruta.replace(/R\$\s+/g,'R$').replace(/[|]/g,' ').trim();
+    if (!l) continue;
+    const tot = /^(sub-?total|desconto|acr[eé]scimo|total|frete)\b[^\d]*?(?:R\$)?\s*([\d.]+,\d{2})\s*$/i.exec(l);
+    if (tot){ const k = semAcentoMin(tot[1]).replace('-',''); fim[k] = parseNum(tot[2]); continue; }
+    const pal = l.split(/\s+/);
+    const nums = [];
+    pal.forEach((w,i)=>{ const m = RX_NUM_BR.exec(w); if (m) nums.push({i, v:parseNum(w)}); });
+    if (nums.length < 2) continue;
+    // procura quant × preço = total entre os últimos números (pula colunas de desconto/IPI no meio)
+    const ult = nums.slice(-6); let ach = null;
+    for (let c=ult.length-1; c>=2 && !ach; c--) for (let b=c-1; b>=1 && !ach; b--) for (let a=b-1; a>=0 && !ach; a--){
+      const [q,u,t] = [ult[a].v, ult[b].v, ult[c].v];
+      if (q>0 && u>0 && Math.abs(q*u-t) <= Math.max(0.03, t*0.006)) ach = {a:ult[a], b:ult[b], c:ult[c]};
+    }
+    const ok = !!ach;
+    if (!ach){ if (nums.length < 3) continue; const [a,b,c] = nums.slice(-3); ach = {a,b,c}; }
+    let antes = pal.slice(0, ach.a.i);
+    while (antes.length && /^[A-Z]{1,3}$/i.test(antes[antes.length-1]) && /^(un|und|pc|pç|m|mt|cx|kg|br|cj|rl|pct|jg|l)$/i.test(antes[antes.length-1])) antes.pop();
+    let cod = '';
+    if (antes.length && /^\d{3,}$/.test(antes[0])) cod = antes.shift();
+    const desc = antes.join(' ').replace(/^[—–\-.\s]+/,'').trim();
+    if (!/[a-zà-ú]{3}/i.test(desc)) continue;
+    linhas.push({cod, desc, q:ach.a.v, u:ach.b.v, t:ach.c.v, ok});
+  }
+  return {linhas, total: fim.total ?? null, subtotal: fim.subtotal ?? null, desconto: fim.desconto ?? null, frete: fim.frete ?? null};
+}
+/* Separa palavras grudadas pela leitura da imagem: "JoelhoTigreEsgotoPVC45º75mm" -> "Joelho Tigre Esgoto PVC 45º 75 mm". */
+const descSolta = s => String(s||'').replace(/([a-zà-ú])([A-ZÀ-Ú])/g,'$1 $2').replace(/([A-Za-zÀ-ú])(\d)/g,'$1 $2').replace(/(\d)([A-Za-zÀ-ú])/g,'$1 $2').replace(/([º°])(\d)/g,'$1 $2');
+function casarLinhas(linhas, itens){
+  // linhas com o mesmo código do fornecedor (ou mesma descrição) viram um grupo: somam a quantidade
+  const grupos = new Map();
+  linhas.forEach((l,k)=>{ const ch = l.cod || semAcentoMin(l.desc); if (!grupos.has(ch)) grupos.set(ch, {ks:[], q:0, desc:l.desc}); const g = grupos.get(ch); g.ks.push(k); g.q += l.q; });
+  const pares = [];
+  for (const g of grupos.values()) for (const it of itens){
+    let s = parecido(descSolta(g.desc), descSolta(it.descricao));
+    const pa = tokens(descSolta(g.desc))[0], pb = tokens(descSolta(it.descricao))[0];
+    if (pa && pa===pb) s += 0.3;
+    if (Number(it.quant) && Math.abs(g.q - Number(it.quant)) < 1e-6) s += 0.5;
+    if (s >= 0.9) pares.push({g, it, s});
+  }
+  pares.sort((a,b)=>b.s-a.s);
+  const usadoG = new Set(), usadoI = new Set(), out = linhas.map(()=>'');
+  for (const p of pares){ if (usadoG.has(p.g) || usadoI.has(p.it.id)) continue; usadoG.add(p.g); usadoI.add(p.it.id); p.g.ks.forEach(k=>out[k]=p.it.id); }
+  return out;
+}
+async function lerPdfFornecedor(blob, passo){
+  const ehImg = /^image\//.test(blob.type||'');
+  let texto = '', ocr = false;
+  if (!ehImg){
+    passo('Abrindo o PDF…');
+    const pdf = await abrirPdf(await blob.arrayBuffer());
+    texto = linhasDoTexto(await textoPaginas(pdf)).join('\n');
+    if (linhasFornecedor(texto).linhas.length < 2){
+      ocr = true;
+      const T = await carregarTesseract();
+      passo('O PDF é imagem: preparando a leitura (a 1ª vez baixa uns 15 MB)…');
+      const w = await T.createWorker('por');
+      try {
+        await w.setParameters({preserve_interword_spaces:'1', tessedit_pageseg_mode:'4'});
+        texto = '';
+        for (let n=1; n<=pdf.numPages; n++){
+          passo(`Lendo a página ${n} de ${pdf.numPages}…`);
+          const pg = await pdf.getPage(n), vp = pg.getViewport({scale:2.8});
+          const cv = document.createElement('canvas'); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+          const cx = cv.getContext('2d'); cx.fillStyle='#fff'; cx.fillRect(0,0,cv.width,cv.height);
+          await pg.render({canvasContext:cx, viewport:vp}).promise;
+          texto += (await w.recognize(cv)).data.text + '\n';
+        }
+      } finally { await w.terminate(); }
+    }
+  } else {
+    ocr = true;
+    const T = await carregarTesseract();
+    passo('Lendo a imagem (a 1ª vez baixa uns 15 MB)…');
+    const w = await T.createWorker('por');
+    try { await w.setParameters({preserve_interword_spaces:'1', tessedit_pageseg_mode:'4'}); texto = (await w.recognize(blob)).data.text; }
+    finally { await w.terminate(); }
+  }
+  return Object.assign(linhasFornecedor(texto), {ocr, texto});
+}
+async function lerAnexo(id, f, a){
+  const tk = novoId('l');
+  S.leitura = {tk, id, fid:f.id, arquivo:a.nome, fase:'lendo', msg:'Baixando o arquivo…'};
+  render(); setTimeout(()=>{ const s=document.getElementById('leitura'); if(s) s.scrollIntoView({behavior:'smooth', block:'start'}); }, 50);
+  const vivo = () => S.leitura && S.leitura.tk===tk;
+  const passo = msg => { if (vivo()){ S.leitura.msg = msg; agendar(); } };
+  try {
+    const {data:blob, error} = await sb.storage.from('anexos').download(a.caminho);
+    if (error || !blob) throw new Error((error && error.message) || 'arquivo não veio');
+    const r = await lerPdfFornecedor(blob, passo);
+    if (!vivo()) return;
+    if (!r.linhas.length){ Object.assign(S.leitura, {fase:'erro', msg:'Não achei linhas de produto com quantidade, preço e total neste arquivo. Lance os preços à mão em "Editar preços e itens".'}); render(); return; }
+    const d = S.docs.get(id) || {};
+    const itens = Object.entries(d.itens||{}).filter(([,v])=>v).map(([iid,v])=>Object.assign({id:iid}, v)).sort((x,y)=>(x.ordem||0)-(y.ordem||0));
+    const casa = casarLinhas(r.linhas, itens);
+    r.linhas.forEach((l,k)=>l.item = casa[k]);
+    Object.assign(S.leitura, {fase:'pronto', linhas:r.linhas, total:r.total, subtotal:r.subtotal, desconto:r.desconto, frete:r.frete, ocr:r.ocr});
+    render();
+  } catch(e){ if (vivo()){ Object.assign(S.leitura, {fase:'erro', msg:'Não foi possível ler: '+(e.message||e)}); render(); } }
+}
+/* Preço por item: soma dos totais ÷ soma das quantidades das linhas ligadas a ele (bate com o total do fornecedor). */
+function precosDaLeitura(L){
+  const por = new Map();
+  for (const l of L.linhas||[]){ if (!l.item) continue; const p = por.get(l.item) || {q:0, t:0, n:0, u:l.u}; p.q += l.q; p.t += l.ok ? l.t : r2(l.q*l.u); p.n++; por.set(l.item, p); }
+  const out = {};
+  for (const [iid,p] of por) out[iid] = p.q>0 ? Math.round(p.t/p.q*10000)/10000 : p.u;
+  return out;
+}
+function nomeDoArquivo(nome){
+  return String(nome||'').replace(/\.[a-z0-9]+$/i,'').replace(/^(cot(a[cç][aã]o)?|or[cç](amento)?)[\s._-]+/i,'').replace(/[\s._-]+\d[\d\s._/-]*$/,'').replace(/[_]+/g,' ').trim();
+}
+async function gravarLeitura(id, M){
+  const L = S.leitura; if (!L) return;
+  const precos = precosDaLeitura(L);
+  const n = Object.keys(precos).length;
+  if (!n){ toast('Nenhuma linha ligada a item da cotação.'); return; }
+  const f = M.forns.find(x=>x.id===L.fid);
+  const patch = {precos:{[L.fid]:precos}};
+  if (f && !String(f.nome||'').trim()){ const nm = nomeDoArquivo(L.arquivo); if (nm) patch.fornecedores = {[L.fid]:{nome:nm.toUpperCase()}}; }
+  S.leitura = null;
+  await salvar(id, patch, `Leu ${n} preços do arquivo ${L.arquivo}`);
+  toast(`${n} preços gravados na coluna de ${curto((f&&f.nome)||(patch.fornecedores&&patch.fornecedores[L.fid].nome)||'fornecedor')}. Confira no mapa.`);
+}
+function painelLeitura(id, d, M){
+  const L = S.leitura, f = M.forns.find(x=>x.id===L.fid);
+  const sec = el('section',{class:'painel leitura', id:'leitura'});
+  sec.append(el('div',{class:'barra'},
+    el('h3',{style:'margin:0'}, `Preços lidos de "${L.arquivo}"`, f && f.nome ? ` · ${curto(f.nome)}` : ''),
+    el('span',{class:'esp'}),
+    el('button',{class:'btn mini', onclick:()=>{S.leitura=null; render();}}, L.fase==='lendo' ? 'Parar' : 'Fechar')));
+  if (L.fase!=='pronto'){ sec.append(el('p',{class: L.fase==='erro' ? 'aviso' : 'muted'}, L.msg||'')); return sec; }
+  const itens = M.itens;
+  const porId = new Map(itens.map(it=>[it.id, it]));
+  const qLig = new Map();
+  for (const l of L.linhas) if (l.item) qLig.set(l.item, (qLig.get(l.item)||0) + l.q);
+  const tb = el('tbody');
+  L.linhas.forEach((l,k)=>{
+    const it = porId.get(l.item);
+    const avisos = [];
+    if (!l.ok) avisos.push('quant. × preço não fecha com o total: confira a leitura');
+    if (it && Math.abs((qLig.get(l.item)||0) - Number(it.quant)) > 1e-6) avisos.push(`a cotação pede ${fmtQ(Number(it.quant))} ${it.unid||''}`);
+    const sel = el('select',{'aria-label':'Item da cotação', onchange:e=>{ l.item = e.target.value; render(); }},
+      el('option',{value:''}, '— não usar (não está na cotação) —'),
+      itens.map(x=>el('option',{value:x.id, selected: x.id===l.item ? true : null}, `${x.insumo ? x.insumo+' · ' : ''}${x.descricao} (${fmtQ(Number(x.quant))} ${x.unid||''})`)));
+    tb.append(el('tr',{class: l.item ? '' : 'fora'},
+      el('td',{class:'small muted'}, l.cod||''),
+      el('td',{}, l.desc),
+      el('td',{class:'num'}, fmtQ(l.q)),
+      el('td',{class:'num'}, fmtU(l.u)),
+      el('td',{class:'num'}, fmtR(l.t)),
+      el('td',{}, sel, avisos.length ? el('div',{class:'small aviso-txt'}, '⚠ '+avisos.join(' · ')) : null)));
+  });
+  const usadas = L.linhas.filter(l=>l.item);
+  const somaUs = r2(usadas.reduce((s,l)=>s+l.t,0)), somaTudo = r2(L.linhas.reduce((s,l)=>s+l.t,0));
+  const semPreco = itens.filter(it=>!usadas.some(l=>l.item===it.id));
+  const jaTem = Object.keys(precosDaLeitura(L)).filter(iid=>d.precos && d.precos[L.fid] && typeof d.precos[L.fid][iid]==='number').length;
+  const notas = [];
+  notas.push(`${usadas.length} de ${L.linhas.length} linhas ligadas a ${new Set(usadas.map(l=>l.item)).size} de ${itens.length} itens da cotação.`);
+  if (L.total!=null) notas.push(Math.abs(L.total-somaTudo) <= 0.05
+    ? `A soma das linhas (R$ ${fmtR(somaTudo)}) bate com o total do PDF: os preços já estão com o desconto.`
+    : `Soma das linhas R$ ${fmtR(somaTudo)} × total do PDF R$ ${fmtR(L.total)}${L.desconto ? ` (desconto de R$ ${fmtR(L.desconto)} no rodapé)` : ''}: confira se o desconto entra nos preços.`);
+  if (L.frete) notas.push(`O PDF tem frete de R$ ${fmtR(L.frete)}: lance na linha Frete.`);
+  if (semPreco.length) notas.push(`Sem preço deste fornecedor: ${semPreco.map(it=>it.insumo||it.descricao).join(', ')}.`);
+  if (jaTem) notas.push(`${jaTem} ${jaTem>1?'itens já tinham':'item já tinha'} preço nesta coluna e ${jaTem>1?'serão trocados':'será trocado'}.`);
+  if (L.ocr) notas.push('O PDF é imagem: os números foram lidos da figura. As linhas com ⚠ merecem uma olhada no PDF.');
+  sec.append(el('p',{class:'small muted', style:'margin:4px 0 8px'}, 'Cada linha do PDF já vem ligada ao item mais parecido (nome e quantidade). Troque onde estiver errado e grave.'));
+  sec.append(el('div',{class:'rolar'}, el('table',{},
+    el('thead',{}, el('tr',{}, el('th',{},'Cód.'), el('th',{},'No PDF do fornecedor'), el('th',{class:'num'},'Quant.'), el('th',{class:'num'},'Preço un.'), el('th',{class:'num'},'Total'), el('th',{},'Item da cotação'))),
+    tb)));
+  sec.append(el('ul',{class:'notas small'}, notas.map(t=>el('li',{}, t))));
+  sec.append(el('div',{class:'barra'},
+    el('span',{class:'small'}, `Total das linhas usadas: `, el('b',{}, 'R$ '+fmtR(somaUs))),
+    el('span',{class:'esp'}),
+    el('button',{class:'btn', onclick:()=>{S.leitura=null; render();}}, 'Cancelar'),
+    el('button',{class:'btn pri', disabled: usadas.length ? null : true, onclick:()=>gravarLeitura(id, M)},
+      `Gravar ${new Set(usadas.map(l=>l.item)).size} preços na coluna ${f && f.nome ? 'de '+curto(f.nome) : 'deste fornecedor'}`)));
+  return sec;
 }
 
 /* ---------- links para o fornecedor preencher ---------- */
@@ -1310,7 +1611,7 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
   const nome = (u.user_metadata && u.user_metadata.nome) || '';
   const mudou = !S.me || S.me.id!==u.id;
   S.me = {id:u.id, email:u.email, nome};

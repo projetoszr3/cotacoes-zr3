@@ -254,3 +254,16 @@ button.c-forn:active{background:var(--surface-2)}
 .c-orc{color:var(--brand)}
 .vinc{position:sticky;left:0;max-width:min(860px,88vw)}
 .vinc .barra b{flex:1 1 260px}
+/* leitura do PDF do fornecedor */
+.leitura{border-color:#BFD3EC}
+.leitura .rolar{overflow-x:auto}
+.leitura table{width:100%;border-collapse:collapse;font-size:13px}
+.leitura th,.leitura td{padding:4px 6px;border-bottom:1px solid #E5E7EB;text-align:left;vertical-align:top}
+.leitura th{background:#F3F4F6;font-weight:600;font-size:12px}
+.leitura .num{text-align:right;white-space:nowrap}
+.leitura select{width:100%;min-width:260px;max-width:420px;font-size:12px;padding:3px}
+.leitura tr.fora td{color:#9CA3AF}
+.leitura .aviso-txt{color:#B45309;margin-top:2px}
+.leitura .notas{margin:10px 0;padding-left:18px;color:#374151}
+.leitura .notas li{margin:2px 0}
+.anexos li .btn.mini{margin-left:6px}
