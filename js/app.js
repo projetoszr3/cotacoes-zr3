@@ -58,7 +58,44 @@ const sb = (configurado && window.supabase) ? window.supabase.createClient(CFG.S
 
 /* ---------- estado ---------- */
 const S = { me:null, pedirNome:false, docs:new Map(), loaded:false, erro:null, canal:null,
-  filtro:'abertas', busca:'', novaAberta:false, editando:false, colarAberto:false, confirmarExcluir:false };
+  filtro:'abertas', busca:'', novaAberta:false, editando:false, colarAberto:false, confirmarExcluir:false,
+  hist:new Map(), histPedindo:new Set(), histAberto:false, histInfo:undefined, imp:null,
+  refHist: (()=>{ try{ return localStorage.getItem('refHist') || 'ultima'; }catch(_){ return 'ultima'; } })() };
+
+/* ---------- histórico do UAU: referência de preço por item ---------- */
+const REFS = {
+  ultima:  {rot:'Última compra',         curto:'últ.',   campo:'ultima'},
+  melhor12:{rot:'Melhor preço 12 meses', curto:'12 m',   campo:'melhor12'},
+  melhor36:{rot:'Melhor preço 3 anos',   curto:'3 anos', campo:'melhor36'},
+};
+const refAtual = () => REFS[S.refHist] ? S.refHist : 'ultima';
+const icChave = s => String(s||'').trim().toUpperCase();
+function unidNorm(u){
+  u = String(u||'').trim().toUpperCase().replace(/\./g,'').normalize('NFD').replace(/[̀-ͯ]/g,'');
+  const mapa = {UND:'UN', UNID:'UN', UNIDADE:'UN', PCA:'PC', PECA:'PC', PCS:'PC', MT:'M', MTS:'M', METRO:'M', M2:'M²', M3:'M³', KGS:'KG', CJ:'CJ', CONJ:'CJ', CX:'CX', CAIXA:'CX', MIL:'MI', MILHEIRO:'MI'};
+  return mapa[u] || u;
+}
+/* Referência do item: do histórico do UAU (mesma unidade) ou, sem histórico, a "última compra" que veio do mapa. */
+function refItem(it){
+  const k = icChave(it.insumo);
+  const grupos = k ? S.hist.get(k) : null;
+  if (grupos && grupos.length){
+    const u = unidNorm(it.unid);
+    let g = grupos.find(x=>unidNorm(x.unid)===u);
+    const unidDif = !g;
+    if (!g) g = grupos.slice().sort((a,b)=>b.n-a.n)[0];
+    const e = g[REFS[refAtual()].campo];
+    const ult = g.ultima;
+    const base = {fonte:'uau', unidHist:g.unid, unidDif, n:g.n, recentes:g.recentes||[]};
+    if (!e) return Object.assign(base, {preco:null});
+    const suspeito = !!(ult && e.preco < 0.5*ult.preco);
+    return Object.assign(base, {preco:Number(e.preco), data:e.data, fornecedor:e.fornecedor, obra:e.obra_nome, qtde:e.qtde, suspeito});
+  }
+  if (typeof it.ultPreco==='number') return {fonte:'mapa', preco:it.ultPreco, data:it.ultData, fornecedor:it.ultFornecedor};
+  return null;
+}
+/* só vale para comparar quando a unidade bate e o preço não parece erro de cadastro */
+const refComparavel = r => r && typeof r.preco==='number' && r.preco>0 && !r.unidDif;
 
 /* ---------- modelo da cotação ---------- */
 function modelo(d){
@@ -85,14 +122,16 @@ function modelo(d){
   }
   let melhor=null;
   for (const f of forns){ const pf=porForn[f.id]; if(pf.completo && (melhor==null || pf.total<porForn[melhor].total)) melhor=f.id; }
-  let totalEsc=0, econMax=0, econUlt=0, temUlt=false, semPreco=0;
+  let totalEsc=0, econMax=0, econUlt=0, temUlt=false, semPreco=0, totalRef=0, itensRef=0;
   for (const it of itens){ const pi=porItem[it.id];
+    pi.ref = refItem(it);
+    if (refComparavel(pi.ref)){ totalRef += r2(pi.ref.preco*pi.q); itensRef++; }
     if (pi.esc==null){ semPreco++; continue; }
     const v = r2(pi.pEsc*pi.q); porForn[pi.esc].escSub += v; porForn[pi.esc].escItens++; totalEsc += v;
     econMax += r2(pi.max*pi.q) - v;
-    if (typeof it.ultPreco==='number'){ temUlt=true; econUlt += r2(it.ultPreco*pi.q) - v; } }
+    if (refComparavel(pi.ref)){ temUlt=true; econUlt += r2(pi.ref.preco*pi.q) - v; } }
   for (const f of forns){ if(porForn[f.id].escItens) totalEsc += porForn[f.id].frete; }
-  return {itens, forns, preco, porItem, porForn, melhor, totalEsc, econMax, econUlt, temUlt, semPreco};
+  return {itens, forns, preco, porItem, porForn, melhor, totalEsc, econMax, econUlt, temUlt, semPreco, totalRef, itensRef};
 }
 
 /* ---------- gravação ---------- */
@@ -199,8 +238,10 @@ function viewLista(){
     el('span',{class:'esp'}),
     el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder:'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
+    el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU'),
     el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação')
   ));
+  if (S.histAberto) out.push(painelHist());
   out.push(el('div',{class:'filtros', role:'group', 'aria-label':'Filtrar por situação'},
     [['abertas','Em andamento'],['cotando','Em cotação'],['aprovacao','Aguardando aprovação'],['aprovada','Aprovadas'],['pedido','Pedido feito'],['todas','Todas']]
       .map(([k,l])=>el('button',{class:'filtro', 'aria-pressed':String(S.filtro===k), onclick:()=>{S.filtro=k; render();}}, `${l} (${cont[k]||0})`))
@@ -247,6 +288,92 @@ function viewLista(){
   return out;
 }
 
+/* ---------- histórico do UAU: importação ---------- */
+async function lerInfoHist(){
+  const {data, error} = await sb.from('uau_importacoes').select('*').eq('concluida', true).order('em',{ascending:false}).limit(1);
+  S.histInfo = error ? {erro: /uau_importacoes|schema cache|does not exist/i.test(error.message||'') ? 'falta-tabela' : error.message} : (data && data[0]) || null;
+  agendar();
+}
+function painelHist(){
+  const p = el('section',{class:'painel'}, el('h3',{},'Histórico de compras do UAU'));
+  const i = S.histInfo;
+  if (i===undefined) p.append(el('p',{class:'muted'},'Carregando…'));
+  else if (i && i.erro==='falta-tabela') p.append(el('div',{class:'aviso'}, 'Falta criar a tabela do histórico no banco: rode o arquivo supabase/historico.sql no SQL Editor do Supabase.'));
+  else if (i && i.erro) p.append(el('div',{class:'aviso'}, 'Não foi possível ler: '+i.erro));
+  else if (i) p.append(el('p',{style:'margin:0'}, el('b',{}, fmtQ(i.linhas)+' compras'), ` de ${fmtData(i.de)} a ${fmtData(i.ate)}`,
+      el('span',{class:'muted small'}, ` · importado em ${fmtDH(i.em)}${i.por_nome?' por '+i.por_nome:''}${i.arquivo?' ('+i.arquivo+')':''}`)));
+  else p.append(el('p',{class:'muted', style:'margin:0'}, 'Nenhum histórico importado ainda.'));
+  p.append(el('p',{class:'small muted'}, 'No UAU, exporte o relatório "Feedback de compras" em Excel (.xlsx) e escolha o arquivo aqui. A importação nova substitui a anterior por inteiro. '
+    + 'O mapa usa o histórico para mostrar, em cada item (pelo código IC), a última compra, o melhor preço em 12 meses ou o melhor em 3 anos.'));
+  if (S.imp){
+    const pc = S.imp.total ? Math.round(100*S.imp.feitos/S.imp.total) : 0;
+    p.append(el('div',{class:'progresso'}, el('div',{class:'barra-prog'}, el('i',{style:`width:${pc}%`})), el('span',{class:'small'}, S.imp.fase + (S.imp.total?` ${fmtQ(S.imp.feitos)} de ${fmtQ(S.imp.total)}`:''))));
+  } else {
+    const inp = el('input',{type:'file', accept:'.xlsx,.xls,.csv', hidden:true, onchange:e=>{ const f=e.target.files[0]; e.target.value=''; if(f) importarHist(f); }});
+    p.append(el('div',{}, inp, el('button',{class:'btn pri', onclick:()=>inp.click()}, i ? 'Importar arquivo novo do UAU' : 'Importar arquivo do UAU')));
+  }
+  return p;
+}
+function carregarScript(src){
+  return new Promise((ok, falha)=>{ const s=el('script',{src}); s.onload=ok; s.onerror=()=>falha(new Error('não carregou '+src)); document.head.append(s); });
+}
+const semAcento = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
+function dataXls(v){
+  if (v==null || v==='') return null;
+  if (typeof v==='number' && isFinite(v)) return new Date(Date.UTC(1899,11,30) + Math.round(v)*86400000).toISOString().slice(0,10);
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(String(v).trim());
+  if (m) return `${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;
+  const iso = /^(\d{4}-\d{2}-\d{2})/.exec(String(v).trim());
+  return iso ? iso[1] : null;
+}
+const numXls = v => typeof v==='number' ? v : (()=>{ const n=parseNum(v); return n==null||Number.isNaN(n) ? null : n; })();
+const txtXls = v => v==null || v==='' ? null : String(v).trim();
+async function importarHist(file){
+  const passo = (fase, feitos=0, total=0) => { S.imp={fase, feitos, total}; agendar(); };
+  let lote = null;
+  try {
+    passo('Lendo o arquivo…');
+    if (!window.XLSX) await carregarScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
+    const wb = XLSX.read(await file.arrayBuffer(), {type:'array'});
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const linhas = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:null});
+    const cab = (linhas[0]||[]).map(semAcento);
+    const col = nome => cab.indexOf(semAcento(nome));
+    const C = {ic:col('Cód. item'), descricao:col('Descrição'), unid:col('Unid.'), fornecedor_cod:col('Cód. fornec.'), fornecedor:col('Fornecedor'),
+      qtde:col('Qtde.'), preco:col('Comprado Preço Unit.'), total:col('Comprado Total'), emp:col('Emp'), obra:col('Obra'), obra_nome:col('Nome da obra'),
+      empresa:col('Nome empresa'), data:col('Data da compra'), ordem:col('Ordem de compra'), cotacao:col('Cotação'), usuario:col('Usuário'), marca:col('Marca do Insumo')};
+    if (C.ic<0 || C.preco<0 || C.data<0) throw new Error('Este arquivo não parece o "Feedback de compras" do UAU: faltam as colunas Cód. item, Comprado Preço Unit. ou Data da compra.');
+    lote = novoId('L');
+    const regs = [];
+    for (const r of linhas.slice(1)){
+      const ic = icChave(r[C.ic]); if (!ic) continue;
+      const g = k => C[k]>=0 ? r[C[k]] : null;
+      regs.push({lote, ic, descricao:txtXls(g('descricao')), unid:(txtXls(g('unid'))||'').toUpperCase()||null, fornecedor_cod:txtXls(g('fornecedor_cod')), fornecedor:txtXls(g('fornecedor')),
+        qtde:numXls(g('qtde')), preco:numXls(g('preco')), total:numXls(g('total')), emp:txtXls(g('emp')), obra:txtXls(g('obra')), obra_nome:txtXls(g('obra_nome')),
+        empresa:txtXls(g('empresa')), data:dataXls(g('data')), ordem:txtXls(g('ordem')), cotacao:txtXls(g('cotacao')), usuario:txtXls(g('usuario')), marca:txtXls(g('marca'))});
+    }
+    if (!regs.length) throw new Error('Nenhuma compra com código IC no arquivo.');
+    { const {error} = await sb.from('uau_importacoes').insert({lote, por_nome:quem().porNome, arquivo:file.name}); if (error) throw error; }
+    const T = 1000;
+    for (let i=0; i<regs.length; i+=T){
+      passo('Enviando compras:', i, regs.length);
+      const {error} = await sb.from('compras_uau').insert(regs.slice(i, i+T));
+      if (error) throw error;
+    }
+    passo('Finalizando…', regs.length, regs.length);
+    const {data:n, error} = await sb.rpc('uau_concluir_importacao', {p_lote: lote});
+    if (error) throw error;
+    lote = null;
+    S.hist = new Map(); S.imp = null;
+    toast(`Histórico importado: ${fmtQ(n)} compras.`);
+    await lerInfoHist();
+  } catch(e){
+    S.imp = null; agendar();
+    toast(e && e.code ? msgErro(e) : 'Importação não concluída: '+((e && e.message)||e));
+    if (lote){ await sb.from('compras_uau').delete().eq('lote', lote); await sb.from('uau_importacoes').delete().eq('lote', lote); }
+  }
+}
+
 function formNova(){
   return el('form',{class:'painel', onsubmit:criar},
     el('h3',{},'Nova cotação'),
@@ -284,6 +411,7 @@ function viewDetalhe(id){
   const d = S.docs.get(id);
   const voltar = el('a',{class:'link', href:'#'}, '← Todas as cotações');
   if (!d) return [voltar, el('div',{class:'painel vazio'}, S.loaded ? 'Esta cotação foi apagada ou o link está errado.' : 'Carregando…')];
+  pedirHist(Object.values(d.itens||{}).map(i=>i && i.insumo));
   const M = modelo(d);
   const st = STATUS[d.status] || STATUS.cotando;
   const edit = S.editando && d.status==='cotando';
@@ -373,7 +501,10 @@ function folhaMapa(id,d,M,edit){
 
   const h1 = el('tr',{},
     el('th',{rowspan:'2'},'#'), el('th',{rowspan:'2'},'Insumo'), el('th',{rowspan:'2'},'Descrição'),
-    el('th',{rowspan:'2'},'Un'), el('th',{rowspan:'2'},'Qtd'), el('th',{rowspan:'2'},'Última compra'));
+    el('th',{rowspan:'2'},'Un'), el('th',{rowspan:'2'},'Qtd'),
+    el('th',{rowspan:'2', class:'th-ref'}, edit ? 'Última compra (do mapa)' : el('label',{class:'ref-sel'}, el('span',{class:'sr'},'Comparar com'),
+      el('select',{'aria-label':'Comparar os preços com', title:'Histórico de compras do UAU', onchange:e=>{ S.refHist=e.target.value; try{localStorage.setItem('refHist',S.refHist);}catch(_){} render(); }},
+        Object.entries(REFS).map(([k,r])=>{ const o=el('option',{value:k}, r.rot); if(k===refAtual()) o.selected=true; return o; })))));
   for (const [ix,f] of forns.entries()){
     h1.append(el('th',{colspan:'2', class:'forn'}, edit
       ? el('div',{class:'fnome'}, campoTxt(f.nome, v=>salvar(id,{fornecedores:{[f.id]:{nome:v}}}), {k:'fn-'+f.id, ph:`Fornecedor ${ix+1}`}),
@@ -403,8 +534,7 @@ function folhaMapa(id,d,M,edit){
     } else {
       tr.append(el('td',{}, it.insumo||''), el('td',{class:'desc'}, it.descricao||el('span',{class:'muted'},'sem descrição')),
         el('td',{style:'text-align:center'}, it.unid||''), el('td',{class:'num'}, fmtQ(it.quant)));
-      tr.append(el('td',{class:'ult num', title: it.ultFornecedor||''}, typeof it.ultPreco==='number'
-        ? [fmtU(it.ultPreco), el('span',{class:'d'}, [fmtData(it.ultData), it.ultFornecedor?curto(it.ultFornecedor):''].filter(Boolean).join(' · '))] : '—'));
+      tr.append(celulaRef(it, pi.ref));
     }
     for (const f of forns){
       const p = M.preco(f.id,it.id);
@@ -415,8 +545,8 @@ function folhaMapa(id,d,M,edit){
         tr.append(el('td',{class:'num'+(menor?' menor':'')}, p==null?'—':fmtR(r2(p*pi.q))));
       } else {
         let varTxt=null;
-        if (p!=null && typeof it.ultPreco==='number' && it.ultPreco>0 && p!==it.ultPreco){
-          const pc=(p/it.ultPreco-1)*100; varTxt=el('span',{class:pc>0?'var-up':'var-dn'}, (pc>0?'+':'')+pc.toLocaleString('pt-BR',{maximumFractionDigits:1})+'% vs últ.'); }
+        if (p!=null && refComparavel(pi.ref) && p!==pi.ref.preco){
+          const pc=(p/pi.ref.preco-1)*100; varTxt=el('span',{class:pc>0?'var-up':'var-dn'}, (pc>0?'+':'')+pc.toLocaleString('pt-BR',{maximumFractionDigits:1})+'% vs '+REFS[refAtual()].curto); }
         const pode = podeEscolher && p!=null && !esc;
         const cls = 'num preco'+(p==null?' falta':'')+(menor?' menor':'')+(esc?' escolhido':'')+(pode?' clicavel':'');
         tr.append(el('td',{class:cls, title: pode ? 'Clique para comprar este item deste fornecedor' : null,
@@ -460,6 +590,41 @@ function folhaMapa(id,d,M,edit){
     !itens.length ? el('p',{class:'muted'}, 'Nenhum item ainda. Clique em Editar preços e itens.') : null);
 }
 
+function celulaRef(it, r){
+  const k = icChave(it.insumo);
+  if (!r){
+    const txt = !k ? '—' : S.hist.has(k) ? 'sem compra no UAU' : S.histPedindo.has(k) ? '…' : '—';
+    return el('td',{class:'ult num'}, txt);
+  }
+  const linhas = (r.recentes||[]).map(c=>`${fmtData(c.data)}  R$ ${fmtU(Number(c.preco))}  ${curto(c.fornecedor)}${c.obra_nome?'  · '+c.obra_nome:''}`);
+  const dica = r.fonte==='uau'
+    ? `Compras no UAU (${r.n}, em ${r.unidHist||'—'})${linhas.length?':\n'+linhas.join('\n'):''}`
+    : 'Última compra informada no mapa do UAU (este IC ainda não está no histórico importado)';
+  if (r.preco==null) return el('td',{class:'ult num', title:dica}, el('span',{class:'muted'}, refAtual()==='melhor12' ? 'nada em 12 meses' : 'nada em 3 anos'));
+  return el('td',{class:'ult num', title:dica},
+    fmtU(r.preco),
+    el('span',{class:'d'}, [fmtData(r.data), r.fornecedor?curto(r.fornecedor):''].filter(Boolean).join(' · ')),
+    r.unidDif ? el('span',{class:'aviso-u'}, `⚠ no UAU é ${r.unidHist||'outra un.'}`) : null,
+    !r.unidDif && r.suspeito ? el('span',{class:'aviso-u'}, '⚠ muito abaixo: conferir') : null);
+}
+/* busca no banco o resumo do histórico dos ICs que ainda não estão em memória */
+function pedirHist(ics){
+  if (!sb || !S.me) return;
+  const falta = [...new Set(ics.map(icChave).filter(Boolean))].filter(k=>!S.hist.has(k) && !S.histPedindo.has(k));
+  if (!falta.length) return;
+  falta.forEach(k=>S.histPedindo.add(k));
+  sb.rpc('historico_ics', {p_ics: falta}).then(({data, error})=>{
+    falta.forEach(k=>S.histPedindo.delete(k));
+    if (error){
+      if (!/historico_ics|schema cache|does not exist/i.test(error.message||'')) toast('Não foi possível ler o histórico do UAU: '+error.message);
+      falta.forEach(k=>S.hist.set(k, [])); agendar(); return;
+    }
+    for (const k of falta) S.hist.set(k, []);
+    for (const row of (data||[])) S.hist.get(row.ic) ? S.hist.get(row.ic).push(row) : S.hist.set(row.ic, [row]);
+    agendar();
+  });
+}
+
 function colarItens(id, itens){
   const txt = (document.getElementById('colar')||{}).value || '';
   const linhas = txt.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
@@ -492,8 +657,10 @@ function painelResumo(d,M){
   if (usados.length) ls.append(el('div',{class:'l total'}, el('span',{},'Total da compra'), el('span',{class:'num'}, 'R$ '+fmtR(M.totalEsc))));
   if (M.semPreco) ls.append(el('div',{class:'l ruim small'}, el('span',{}, `${M.semPreco} ${M.semPreco>1?'itens':'item'} sem nenhum preço`)));
   if (usados.length && M.forns.length>1) ls.append(el('div',{class:'l small'}, el('span',{class:'muted'},'Economia frente ao maior preço de cada item'), el('span',{class:'num bom'}, 'R$ '+fmtR(M.econMax))));
+  if (M.itensRef) ls.append(el('div',{class:'l small'}, el('span',{class:'muted'}, `Pelo histórico (${REFS[refAtual()].rot.toLowerCase()})`+(M.itensRef<M.itens.length?` · ${M.itensRef} de ${M.itens.length} itens`:'')),
+    el('span',{class:'num'}, 'R$ '+fmtR(M.totalRef))));
   if (usados.length && M.temUlt){ const pos=M.econUlt>=0.005, neg=M.econUlt<=-0.005;
-    ls.append(el('div',{class:'l small'}, el('span',{class:'muted'},'Comparado com a última compra'),
+    ls.append(el('div',{class:'l small'}, el('span',{class:'muted'},'Comparado com '+(refAtual()==='ultima'?'a última compra':'o '+REFS[refAtual()].rot.toLowerCase())),
       el('span',{class:'num '+(pos?'bom':neg?'ruim':'')}, pos ? `R$ ${fmtR(M.econUlt)} mais barato` : neg ? `R$ ${fmtR(-M.econUlt)} mais caro` : 'mesmo preço'))); }
   if (usados.length>1) ls.append(el('p',{class:'small muted', style:'margin:4px 0 0'}, `A compra fica dividida em ${usados.length} fornecedores.`));
   p.append(ls); return p;
@@ -641,15 +808,16 @@ function montarPDF(d,M,fs){
 
   const nF = M.forns.length;
   const head = [
-    [{content:'#',rowSpan:2},{content:'Insumo',rowSpan:2},{content:'Descrição',rowSpan:2},{content:'Un',rowSpan:2},{content:'Qtd',rowSpan:2},{content:'Última compra',rowSpan:2},
+    [{content:'#',rowSpan:2},{content:'Insumo',rowSpan:2},{content:'Descrição',rowSpan:2},{content:'Un',rowSpan:2},{content:'Qtd',rowSpan:2},{content:REFS[refAtual()].rot,rowSpan:2},
       ...M.forns.map((f,i)=>({content:(f.nome||`Fornecedor ${i+1}`)+(f.codigo?`  (cód. ${f.codigo})`:''), colSpan:2}))],
     M.forns.flatMap(()=>[{content:'Unitário'},{content:'Total'}])
   ];
   const body = [];
   M.itens.forEach((it,ix)=>{
     const pi = M.porItem[it.id];
+    const rf = pi.ref;
     const row = [String(ix+1), it.insumo||'', it.descricao||'', it.unid||'', fmtQ(it.quant),
-      typeof it.ultPreco==='number' ? `${fmtU(it.ultPreco)}\n${fmtData(it.ultData)}` : '—'];
+      rf && rf.preco!=null ? `${fmtU(rf.preco)}\n${[fmtData(rf.data), rf.fornecedor?curto(rf.fornecedor):''].filter(Boolean).join(' ')}${rf.unidDif?`\n(no UAU em ${rf.unidHist})`:''}` : '—'];
     for (const f of M.forns){
       const p = M.preco(f.id,it.id);
       const menor = p!=null && p===pi.min && nF>1, esc = pi.esc===f.id;
@@ -670,7 +838,7 @@ function montarPDF(d,M,fs){
     startY: m+13, head, body, theme:'grid', margin:{left:m, right:m, bottom:6},
     styles:{font:'helvetica', fontSize:fs, cellPadding:{top:0.9,bottom:0.9,left:1.2,right:1.2}, lineColor:[205,211,223], lineWidth:0.1, textColor:TINTA, overflow:'linebreak', valign:'middle'},
     headStyles:{fillColor:[236,239,244], textColor:TINTA, fontStyle:'bold', halign:'center', fontSize:fs},
-    columnStyles:{0:{cellWidth:6, halign:'center'}, 1:{cellWidth:15}, 2:{cellWidth:'auto', minCellWidth:40}, 3:{cellWidth:8, halign:'center'}, 4:{cellWidth:11, halign:'right'}, 5:{cellWidth:18, halign:'right', textColor:CINZA}},
+    columnStyles:{0:{cellWidth:6, halign:'center'}, 1:{cellWidth:15}, 2:{cellWidth:'auto', minCellWidth:40}, 3:{cellWidth:8, halign:'center'}, 4:{cellWidth:11, halign:'right'}, 5:{cellWidth:22, halign:'right', textColor:CINZA}},
     didParseCell: data => { if (data.section==='head' && data.row.index===1){ data.cell.styles.fillColor=[255,255,255]; data.cell.styles.textColor=CINZA; } }
   });
   let y = pdf.lastAutoTable.finalY + 5;
@@ -681,7 +849,9 @@ function montarPDF(d,M,fs){
   pdf.setFont('helvetica','normal'); pdf.setTextColor(...CINZA);
   const ex = [];
   if (usados.length && nF>1) ex.push(`Economia frente ao maior preço de cada item: R$ ${fmtR(M.econMax)}`);
-  if (usados.length && M.temUlt) ex.push(M.econUlt>=0 ? `R$ ${fmtR(M.econUlt)} abaixo da última compra` : `R$ ${fmtR(-M.econUlt)} acima da última compra`);
+  const rotRef = refAtual()==='ultima' ? 'da última compra' : 'do '+REFS[refAtual()].rot.toLowerCase();
+  if (M.itensRef) ex.push(`Pelo histórico do UAU (${REFS[refAtual()].rot.toLowerCase()}): R$ ${fmtR(M.totalRef)}`+(M.itensRef<M.itens.length?` em ${M.itensRef} de ${M.itens.length} itens`:''));
+  if (usados.length && M.temUlt) ex.push(M.econUlt>=0 ? `R$ ${fmtR(M.econUlt)} abaixo ${rotRef}` : `R$ ${fmtR(-M.econUlt)} acima ${rotRef}`);
   if (ex.length){ y += fs*0.5; pdf.text(ex.join('    ·    '), m, y); }
   if (d.observacoes){ y += fs*0.5; const ls = pdf.splitTextToSize('Observações: '+d.observacoes, 281); pdf.text(ls.slice(0,3), m, y); y += (Math.min(ls.length,3)-1)*fs*0.42; }
   y += 4;
@@ -721,7 +891,7 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; pararDeOuvir(); render(); return; }
   const nome = (u.user_metadata && u.user_metadata.nome) || '';
   const mudou = !S.me || S.me.id!==u.id;
   S.me = {id:u.id, email:u.email, nome};

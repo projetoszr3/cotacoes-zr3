@@ -179,3 +179,12 @@ img{max-width:100%}
 /* ---- arrastar PDF ---- */
 .anexos .f.solta{outline:2px dashed var(--accent);outline-offset:4px;border-radius:6px;background:var(--accent-soft)}
 .dica-arrastar{font-size:12px;color:var(--muted)}
+
+/* histórico do UAU */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.mapa thead th.th-ref{min-width:132px}
+.ref-sel select{font:inherit;font-size:12px;font-weight:600;color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:3px 4px;max-width:150px;cursor:pointer}
+.mapa td.ult .aviso-u{display:block;font-size:10.5px;color:var(--warn);font-weight:600}
+.progresso{display:grid;gap:6px;max-width:460px}
+.barra-prog{height:8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--line);overflow:hidden}
+.barra-prog i{display:block;height:100%;background:var(--accent);transition:width .2s}
