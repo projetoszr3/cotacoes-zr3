@@ -267,3 +267,5 @@ button.c-forn:active{background:var(--surface-2)}
 .leitura .notas{margin:10px 0;padding-left:18px;color:#374151}
 .leitura .notas li{margin:2px 0}
 .anexos li .btn.mini{margin-left:6px}
+.zr3-auto{display:block;font-size:11px;color:#6B7280;white-space:nowrap}
+.zr3-auto .link{font-size:12px;padding:0 2px}

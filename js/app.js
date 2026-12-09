@@ -136,7 +136,7 @@ function pedirOrcItens(oid){
   if (!oid || S.orcItens.has(oid)) return;
   S.orcItens.set(oid, 'carregando');
   todasLinhas(()=>sb.from('orcamento_itens').select('codigo, grupo, descricao, unid, preco, qtde, total').eq('obra_id', oid).order('codigo'))
-    .then(rs=>{ S.orcItens.set(oid, new Map(rs.map(r=>[r.codigo, r]))); agendar(); })
+    .then(rs=>{ S.orcItens.set(oid, new Map(rs.map(r=>[r.codigo, r]))); autoCache.clear(); agendar(); })
     .catch(e=>{ S.orcItens.delete(oid); toast('Não foi possível ler o orçamento: '+(e.message||e)); });
 }
 const listaOrcs = () => Array.isArray(S.orcs) ? S.orcs : [];
@@ -151,17 +151,52 @@ function obraDaCotacao(d){
   return melhor;
 }
 /* preço orçado do item: pela ligação IC -> M.xx (vale para tudo) ou pelo código escolhido só nesta cotação */
+/* Barra (BR, BR6) e unidade (UN) são a mesma coisa para tubo: o orçamento conta tubo por "un" (1 barra). */
+function unidCompat(a, b){
+  a = unidNorm(a); b = unidNorm(b);
+  if (a===b) return true;
+  const barra = u => /^(BR\d*|BARRA|BARRAS)$/.test(u);
+  return (barra(a) && (b==='UN' || barra(b))) || (barra(b) && a==='UN');
+}
+/* Ligação automática pelo nome: só quando o melhor candidato é claro (tem todas as medidas do item,
+   tem preço e fica à frente do 2º). Senão fica o botão "Vincular". */
+const semNorma = s => String(s||'').replace(/\b(nbr|nm|iso)\s*[\d.\-]+/gi,' ');
+const numsDe = s => new Set(tokens(descSolta(semNorma(s))).filter(w=>/^\d+(?:[.,]\d+)?$/.test(w)));
+const autoCache = new Map();
+function orcAuto(oid, mapa, it){
+  const ch = oid+'|'+(it.descricao||'')+'|'+(it.unid||'');
+  if (autoCache.has(ch)) return autoCache.get(ch);
+  const da = descSolta(semNorma(it.descricao)), na = numsDe(it.descricao);
+  const pa = tokens(da).filter(w=>/^[a-z]{3,}$/.test(w));   // palavras do item (material, tipo): faltar uma no orçamento derruba
+  let best = null, seg = null;
+  if (da.trim()) for (const x of mapa.values()){
+    const db = descSolta(semNorma(x.descricao));
+    let s = parecido(da, db);
+    if (s < 0.6) continue;
+    if (unidCompat(x.unid, it.unid)) s += 0.15;
+    if (!(Number(x.preco) > 0)) s -= 0.3;
+    const nb = numsDe(x.descricao); for (const n of na) if (!nb.has(n)){ s -= 0.4; break; }
+    const pb = new Set(tokens(db)); for (const w of pa) if (!pb.has(w)) s -= 0.2;
+    if (!best || s > best.s){ seg = best; best = {x, s}; } else if (!seg || s > seg.s) seg = {x, s};
+  }
+  const r = best && best.s >= 1.1 && (!seg || best.s-seg.s >= 0.04) && Number(best.x.preco) > 0 ? {cod:best.x.codigo, score:best.s, seg: seg ? seg.s : 0} : null;
+  autoCache.set(ch, r); return r;
+}
 function orcItem(d, it){
   const oid = obraDaCotacao(d); if (!oid) return null;
+  if (it.orcCodigo==='-') return {oid, semVinculo:true};
   const k = icChave(it.insumo);
-  const cod = it.orcCodigo || (k ? S.depara.get(k) : null);
-  const deDepara = !it.orcCodigo && !!cod;
-  if (!cod) return {oid, semVinculo:true};
+  const cod0 = it.orcCodigo || (k ? S.depara.get(k) : null);
   const mapa = S.orcItens.get(oid);
-  if (!(mapa instanceof Map)){ pedirOrcItens(oid); return {oid, cod, carregando:true}; }
+  if (!(mapa instanceof Map)){ pedirOrcItens(oid); return {oid, cod:cod0, carregando:true}; }
+  const au = cod0 ? null : orcAuto(oid, mapa, it);
+  const cod = cod0 || (au && au.cod);
+  if (!cod) return {oid, semVinculo:true};
+  const deDepara = !it.orcCodigo && !!cod0;
   const x = mapa.get(cod);
   if (!x) return {oid, cod, deDepara, faltaNaObra:true};
-  return {oid, cod, deDepara, preco: x.preco==null ? null : Number(x.preco), unid:x.unid, descricao:x.descricao, unidDif: unidNorm(x.unid)!==unidNorm(it.unid)};
+  return Object.assign({oid, cod, deDepara, preco: x.preco==null ? null : Number(x.preco), unid:x.unid, descricao:x.descricao, unidDif: !unidCompat(x.unid, it.unid)},
+    au ? {auto:true, score:au.score, seg:au.seg} : null);
 }
 const orcUsavel = o => o && typeof o.preco==='number' && o.preco>0 && !o.unidDif;   // unidade diferente: mostra, mas não soma
 const orcTemPreco = o => o && typeof o.preco==='number' && o.preco>0;
@@ -834,7 +869,8 @@ function celulasZR3(id, d, it, pi){
   const abrir = ()=>{ S.vinc = {cot:id, item:it.id}; S.vincBusca=''; render(); };
   if (o.semVinculo) return [el('td',{colspan:'2', class:'zr3', style:'text-align:center'},
     el('button',{class:'btn mini', title:'Ligar este item a um item da planilha de orçamento', onclick:abrir}, 'Vincular'))];
-  const tirar = el('button',{class:'x', title: o.deDepara ? `Desfazer a ligação ${icChave(it.insumo)} → ${o.cod} (vale para todas as cotações)` : 'Desfazer a ligação deste item', 'aria-label':'Desfazer ligação com o orçamento',
+  const tirar = o.auto ? el('button',{class:'x', title:'Não é este: tirar a ligação automática deste item', 'aria-label':'Tirar ligação automática', onclick:()=>desvincular(id, it, o)}, '×')
+    : el('button',{class:'x', title: o.deDepara ? `Desfazer a ligação ${icChave(it.insumo)} → ${o.cod} (vale para todas as cotações)` : 'Desfazer a ligação deste item', 'aria-label':'Desfazer ligação com o orçamento',
     onclick:()=>desvincular(id, it, o)}, '×');
   if (o.faltaNaObra) return [el('td',{colspan:'2', class:'zr3 small', style:'text-align:center'},
     el('span',{class:'muted'}, `${o.cod} não está no orçamento desta obra`), ' ', el('button',{class:'link', onclick:abrir}, 'trocar'), tirar)];
@@ -843,6 +879,8 @@ function celulasZR3(id, d, it, pi){
     el('td',{class:'num zr3', title:dica},
       o.preco==null ? '—' : fmtU(o.preco),
       el('span',{class:'zr3-cod'}, el('button',{class:'link', title:'Trocar o item do orçamento', onclick:abrir}, o.cod), tirar),
+      o.auto ? el('span',{class:'zr3-auto'}, el('span',{title:`Ligado sozinho pelo nome: ${o.descricao}. Confira; o ✓ grava a ligação para as próximas cotações.`}, 'pelo nome'),
+        ' ', el('button',{class:'link', title:'Está certo: gravar esta ligação', 'aria-label':'Confirmar ligação', onclick:()=>vincular(id, it, o.cod)}, '✓')) : null,
       o.unidDif ? el('span',{class:'aviso-u'}, `⚠ orçado em ${o.unid}`) : null),
     el('td',{class:'num zr3', title: o.unidDif ? 'Unidade do orçamento diferente da cotação: não entra no total' : dica}, o.preco==null || o.unidDif ? '—' : fmtR(r2(o.preco*pi.q)))];
 }
@@ -888,6 +926,7 @@ async function vincular(id, it, codigo){
   S.vinc = null; render();
 }
 async function desvincular(id, it, o){
+  if (o.auto){ salvar(id, {itens:{[it.id]:{orcCodigo:'-'}}}, `Tirou a ligação automática com ${o.cod}`); render(); return; }
   if (o.deDepara){
     const k = icChave(it.insumo);
     const {error} = await sb.from('depara_ic').delete().eq('ic', k);
