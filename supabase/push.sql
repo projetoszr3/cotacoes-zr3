@@ -64,9 +64,9 @@ alter table public.push_config enable row level security;   -- sem regra nenhuma
 revoke all on public.push_config from anon, authenticated;
 -- o segredo nasce aqui, sorteado, e nunca sai do banco (a função pergunta ao banco se confere)
 insert into public.push_config (id, url, segredo)
-values (1, 'https://zgaqhmmagtnkdgnduwfs.supabase.co/functions/v1/notificar',
+values (1, 'https://zgaqhmmagtnkdgnduwfs.supabase.co/functions/v1/Notificar',
         replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', ''))
-on conflict (id) do nothing;
+on conflict (id) do update set url = excluded.url;   -- o segredo nunca muda; a URL segue o nome da função
 
 -- 4) O site grava e tira a inscrição do próprio login ------------------------------------
 create or replace function public.push_salvar(p_endpoint text, p_p256dh text, p_auth text, p_user_agent text default null)

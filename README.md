@@ -165,7 +165,7 @@ Cotações antigas continuam valendo: "Em cotação" = etapa 1, "Aguardando apro
 
 ### Ligar os avisos (uma vez)
 1. **Edge Functions → Secrets**: crie `VAPID_PUBLIC_KEY` e `VAPID_PRIVATE_KEY` (o par fica num arquivo fora do repositório; a pública é a mesma do `js/config.js`).
-2. **Edge Functions → Deploy a new function → Via Editor**: nome `notificar`, cole o `supabase/functions/notificar/index.ts` e publique. Nas configurações da função, **desligue a verificação de JWT** (quem protege é o segredo).
+2. **Edge Functions → Deploy a new function → Via Editor**: nome `Notificar` (com N maiúsculo: é o endereço que o push.sql usa), cole o `supabase/functions/notificar/index.ts` e publique. Nas configurações da função, **desligue a verificação de JWT** (quem protege é o segredo).
 3. **SQL Editor**: rode o `supabase/push.sql` (liga também a extensão `pg_net`; se avisar que não conseguiu, ligue em Database → Extensions → pg_net e rode de novo).
 4. Publique o site. Se um aviso não chegar, veja Edge Functions → notificar → Logs.
 
