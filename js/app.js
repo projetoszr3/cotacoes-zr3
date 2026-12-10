@@ -84,10 +84,10 @@ function refItem(it){
     const u = unidNorm(it.unid);
     let g = grupos.find(x=>unidNorm(x.unid)===u);
     const unidDif = !g;
-    if (!g) g = grupos.slice().sort((a,b)=>b.n-a.n)[0];
+    if (!g) g = grupos.slice().sort((a,b)=>b.nTotal-a.nTotal)[0];
     const e = g[REFS[refAtual()].campo];
     const ult = g.ultima;
-    const base = {fonte:'uau', unidHist:g.unid, unidDif, n:g.n, recentes:g.recentes||[]};
+    const base = {fonte:'uau', unidHist:g.unid, unidDif, n:g.n, recentes:g.recentes||[], grupo:g};
     if (!e) return Object.assign(base, {preco:null});
     const suspeito = !!(ult && e.preco < 0.5*ult.preco);
     return Object.assign(base, {preco:Number(e.preco), data:e.data, fornecedor:e.fornecedor, obra:e.obra_nome, qtde:e.qtde, suspeito});
@@ -726,6 +726,17 @@ function campoArea(v, onSave, k){
   t.addEventListener('change',()=>{ if(t.value!==v){ v=t.value; onSave(v);} }); return t;
 }
 
+/* total da coluna "Última compra" (ou do melhor preço escolhido): preço de referência × quantidade */
+function totalRefPe(M, edit){
+  let tot = 0, n = 0;
+  for (const it of M.itens){
+    if (edit){ if (typeof it.ultPreco==='number' && it.ultPreco>0){ tot += r2(it.ultPreco*(Number(it.quant)||0)); n++; } }
+    else { const r = M.porItem[it.id].ref; if (refComparavel(r)){ tot += r2(r.preco*M.porItem[it.id].q); n++; } }
+  }
+  if (!n) return el('td',{class:'num ult-tot'}, '—');
+  return el('td',{class:'num ult-tot', title: edit ? 'Soma de preço da última compra × quantidade' : 'Soma de '+REFS[refAtual()].rot.toLowerCase()+' × quantidade'},
+    'R$ '+fmtR(tot), n<M.itens.length ? el('div',{class:'small muted', style:'font-weight:400'}, `${n} de ${M.itens.length} itens`) : null);
+}
 function folhaMapa(id,d,M,edit){
   const {itens, forns, porItem, porForn} = M;
   const podeEscolher = !edit && d.status==='cotando';
@@ -808,7 +819,7 @@ function folhaMapa(id,d,M,edit){
   }
 
   const pe = el('tbody',{class:'pe'});
-  const linhaPe = (rot, fn, cls) => { const tr=el('tr',{class:cls||''}, el('th',{colspan:'6'}, rot));
+  const linhaPe = (rot, fn, cls) => { const tr=el('tr',{class:cls||''}, el('th',{colspan:'5'}, rot), rot==='Total' ? totalRefPe(M, edit) : el('td',{class:'ult'}));
     if (comZR3) tr.append(rot==='Total'
       ? el('td',{colspan:'2', class:'num zr3 zr3-tot'}, M.itensOrc ? ['R$ '+fmtR(M.totalOrc), M.itensOrc<itens.length ? el('div',{class:'small muted', style:'font-weight:400'}, `orçado em ${M.itensOrc} de ${itens.length} itens`) : null] : '—')
       : el('td',{colspan:'2', class:'zr3'}));
@@ -968,39 +979,177 @@ async function desvincular(id, it, o){
   render();
 }
 
+/* ---------- histórico do UAU: todas as compras do IC, sem os extremos ---------- */
+/* Fica "fora da curva" a compra que custou menos da metade ou mais do dobro da mediana das outras
+   compras do mesmo IC e unidade feitas até 2 anos antes ou depois (compra emergencial, lançamento
+   errado). Folga larga de propósito: fornecedor mais caro ou mais barato não é extremo.
+   Ela não entra na última compra, no melhor preço, no total nem na linha do gráfico. */
+const EXTREMO_BAIXO = 0.5, EXTREMO_ALTO = 2, EXTREMO_JANELA = 730;
+const diasDe = s => { const t = Date.parse(String(s||'').slice(0,10)); return isFinite(t) ? t/86400000 : null; };
+function mediana(v){ const a = v.slice().sort((x,y)=>x-y), n = a.length; if (!n) return null; return n%2 ? a[(n-1)/2] : (a[n/2-1]+a[n/2])/2; }
+function marcarExtremos(cs){
+  if (cs.length < 3) return;
+  for (const c of cs){
+    const dc = diasDe(c.data);
+    let viz = dc==null ? [] : cs.filter(o=>o!==c && diasDe(o.data)!=null && Math.abs(diasDe(o.data)-dc) <= EXTREMO_JANELA).map(o=>o.preco);
+    if (viz.length < 3) viz = cs.filter(o=>o!==c).map(o=>o.preco);
+    const med = mediana(viz); if (!med) continue;
+    const r = c.preco/med;
+    if (r < EXTREMO_BAIXO) c.fora = 'baixo'; else if (r > EXTREMO_ALTO) c.fora = 'alto';
+  }
+}
+function resumirHist(ic, unid, cs){
+  cs.sort((a,b)=>String(b.data||'').localeCompare(String(a.data||'')) || a.preco-b.preco);
+  marcarExtremos(cs);
+  const ok = cs.filter(c=>!c.fora);
+  const desde = m => { const d = new Date(); d.setMonth(d.getMonth()-m); return d.toISOString().slice(0,10); };
+  const melhor = m => { const lim = desde(m); let b = null; for (const c of ok) if (c.data && c.data>=lim && (!b || c.preco<b.preco)) b = c; return b; };
+  return {ic, unid, n:ok.length, nTotal:cs.length, nFora:cs.length-ok.length,
+    ultima: ok[0]||null, melhor12: melhor(12), melhor36: melhor(36), recentes: cs.slice(0,8), compras: cs};
+}
+
+/* ---------- gráfico do preço (abre ao parar o mouse na coluna da última compra) ---------- */
+const SVGNS = 'http://www.w3.org/2000/svg';
+function sv(tag, at, ...kids){
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k,v] of Object.entries(at||{})) if (v!=null) e.setAttribute(k, String(v));
+  for (const c of kids.flat(Infinity)) if (c!=null) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return e;
+}
+function passoBonito(x){ const p = 10**Math.floor(Math.log10(x)), f = x/p; return (f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*p; }
+const fmtEixo = v => v.toLocaleString('pt-BR', {minimumFractionDigits: v>=100?0:2, maximumFractionDigits: v>=100?0:2});
+const mesAno = t => { const d = new Date(t*86400000); return String(d.getUTCMonth()+1).padStart(2,'0')+'/'+String(d.getUTCFullYear()).slice(2); };
+const obraCurta = s => String(s||'').replace(/\s*-\s*OBRA\b.*$/i,'').trim();
+function graficoPrecos(cs, r){
+  const pts = cs.filter(c=>diasDe(c.data)!=null).map(c=>Object.assign({t:diasDe(c.data)}, c)).sort((a,b)=>a.t-b.t);
+  const ok = pts.filter(p=>!p.fora);
+  if (ok.length < 2) return el('div',{class:'gp-vazio'}, ok.length ? 'Só uma compra válida: sem gráfico.' : 'Nenhuma compra válida para o gráfico.');
+  const W=440, H=170, L=52, R=14, T=12, B=22;
+  let t0 = pts[0].t, t1 = pts[pts.length-1].t; if (t1-t0 < 30){ t0 -= 15; t1 += 15; }
+  let lo = Math.min(...ok.map(p=>p.preco)), hi = Math.max(...ok.map(p=>p.preco));
+  const folga = (hi-lo)*0.15 || hi*0.1 || 1; lo = Math.max(0, lo-folga); hi += folga;
+  const X = t => L+(t-t0)/(t1-t0)*(W-L-R), Y = p => T+(1-(p-lo)/(hi-lo))*(H-T-B);
+  const g = [];
+  const passo = passoBonito((hi-lo)/4);
+  for (let v = Math.ceil(lo/passo)*passo; v <= hi+1e-9; v += passo)
+    g.push(sv('line',{x1:L, x2:W-R, y1:Y(v).toFixed(1), y2:Y(v).toFixed(1), class:'gp-grade'}),
+      sv('text',{x:L-6, y:(Y(v)+3.5).toFixed(1), 'text-anchor':'end', class:'gp-eixo'}, fmtEixo(v)));
+  for (let i=0; i<4; i++){ const t = t0+(t1-t0)*i/3;
+    g.push(sv('text',{x:X(t).toFixed(1), y:H-6, 'text-anchor': i===0?'start':i===3?'end':'middle', class:'gp-eixo'}, mesAno(t))); }
+  const med = mediana(ok.map(p=>p.preco));
+  g.push(sv('line',{x1:L, x2:W-R, y1:Y(med).toFixed(1), y2:Y(med).toFixed(1), class:'gp-med'}),
+    sv('text',{x:W-R, y:(Y(med)-4).toFixed(1), 'text-anchor':'end', class:'gp-med-t'}, 'mediana '+fmtR(med)));
+  const linha = ok.map((p,i)=>(i?'L':'M')+X(p.t).toFixed(1)+' '+Y(p.preco).toFixed(1)).join(' ');
+  g.push(sv('path',{d: linha+` L${X(ok[ok.length-1].t).toFixed(1)} ${H-B} L${X(ok[0].t).toFixed(1)} ${H-B} Z`, class:'gp-area'}),
+    sv('path',{d:linha, class:'gp-linha'}));
+  for (const p of pts.filter(p=>p.fora)){
+    const x = X(p.t), y = Math.max(T+4, Math.min(H-B-4, Y(p.preco)));
+    g.push(sv('g',{class:'gp-fora'}, sv('title',{}, `${fmtData(p.data)} · R$ ${fmtU(p.preco)} · ${curto(p.fornecedor)} · fora da curva (não conta)`),
+      sv('line',{x1:(x-4).toFixed(1), y1:(y-4).toFixed(1), x2:(x+4).toFixed(1), y2:(y+4).toFixed(1)}),
+      sv('line',{x1:(x-4).toFixed(1), y1:(y+4).toFixed(1), x2:(x+4).toFixed(1), y2:(y-4).toFixed(1)})));
+  }
+  const ref = r && ok.find(p=>p.data===r.data && p.preco===r.preco);
+  if (ref) g.push(sv('circle',{cx:X(ref.t).toFixed(1), cy:Y(ref.preco).toFixed(1), r:6.5, class:'gp-ref'}));
+  for (const p of ok) g.push(sv('circle',{cx:X(p.t).toFixed(1), cy:Y(p.preco).toFixed(1), r:3.2, class:'gp-pt'},
+    sv('title',{}, `${fmtData(p.data)} · R$ ${fmtU(p.preco)} · ${curto(p.fornecedor)}`)));
+  return sv('svg',{viewBox:`0 0 ${W} ${H}`, width:W, height:H, class:'gp-svg', role:'img', 'aria-label':'Preço pago ao longo do tempo'}, g);
+}
+function conteudoGraf(it, r){
+  const g = r.grupo, cs = g.compras, ok = cs.filter(c=>!c.fora), precos = ok.map(c=>c.preco);
+  const med = mediana(precos);
+  const MAX = 10;
+  return [
+    el('div',{class:'gp-tit'}, `Compras no UAU · ${icChave(it.insumo)} · em ${g.unid||'—'}`),
+    el('div',{class:'gp-res'}, [`${g.nTotal} compra${g.nTotal>1?'s':''}`,
+      g.nFora ? `${g.nFora} fora da curva` : null,
+      med!=null ? `mediana R$ ${fmtU(med)}` : null,
+      precos.length>1 ? `de R$ ${fmtU(Math.min(...precos))} a R$ ${fmtU(Math.max(...precos))}` : null].filter(Boolean).join(' · ')),
+    graficoPrecos(cs, r),
+    el('table',{class:'gp-lista'}, el('tbody',{}, cs.slice(0,MAX).map(c=>el('tr',{class:c.fora?'fora':null},
+      el('td',{}, fmtData(c.data)), el('td',{class:'n'}, 'R$ '+fmtU(c.preco)), el('td',{}, curto(c.fornecedor)),
+      el('td',{class:'o'}, c.fora ? (c.fora==='baixo' ? 'fora da curva: muito abaixo' : 'fora da curva: muito acima') : obraCurta(c.obra_nome)))))),
+    cs.length>MAX ? el('div',{class:'gp-nota'}, `Mais ${cs.length-MAX} compras antigas estão só no gráfico.`) : null,
+    g.nFora ? el('div',{class:'gp-nota'}, 'Fora da curva (✕): custou menos da metade ou mais do dobro das outras compras de até 2 anos antes ou depois, como compra emergencial ou lançamento errado. Não conta na última compra, no melhor preço nem no total.') : null];
+}
+let grafT = null, grafEl = null, grafDono = null;
+function grafCaixa(){
+  if (!grafEl){
+    grafEl = el('div',{class:'graf-pop', role:'tooltip', hidden:true});
+    grafEl.addEventListener('mouseenter', ()=>clearTimeout(grafT));
+    grafEl.addEventListener('mouseleave', ()=>esconderGraf(200));
+    document.body.append(grafEl);
+  }
+  return grafEl;
+}
+function esconderGraf(ms){ clearTimeout(grafT); grafT = setTimeout(()=>{ if (grafEl) grafEl.hidden = true; grafDono = null; }, ms||0); }
+function mostrarGraf(td, it, r){
+  clearTimeout(grafT);
+  if (!r || !r.grupo || !td.isConnected) return;
+  const box = grafCaixa(); box.replaceChildren(...conteudoGraf(it, r).filter(Boolean)); box.hidden = false; grafDono = it.id;
+  const b = td.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+  let x = b.left; if (x+w > innerWidth-8) x = innerWidth-8-w; if (x < 8) x = 8;
+  let y = b.bottom+6; if (y+h > innerHeight-8) y = b.top-6-h; if (y < 8) y = 8;
+  box.style.left = x+'px'; box.style.top = y+'px';
+}
+/* só abre se o mouse ficar parado em cima um instante: passar por cima sem querer não abre */
+function eventosGraf(it, r){
+  return {
+    onmouseenter: e=>{ const td = e.currentTarget; clearTimeout(grafT); grafT = setTimeout(()=>mostrarGraf(td, it, r), 450); },
+    onmouseleave: ()=>esconderGraf(250),
+    onclick: e=>{ if (grafEl && !grafEl.hidden && grafDono===it.id) esconderGraf(0); else mostrarGraf(e.currentTarget, it, r); },
+    onkeydown: e=>{ if (e.key==='Enter' || e.key===' '){ e.preventDefault(); e.currentTarget.click(); } },
+    tabindex: '0', 'aria-label': `Ver o gráfico das compras de ${it.descricao||'item'} no UAU`};
+}
+window.addEventListener('scroll', ()=>{ if (grafEl && !grafEl.hidden) esconderGraf(0); }, true);
+document.addEventListener('keydown', e=>{ if (e.key==='Escape') esconderGraf(0); });
+window.addEventListener('hashchange', ()=>esconderGraf(0));
+
 function celulaRef(it, r){
   const k = icChave(it.insumo);
   if (!r){
     const txt = !k ? '—' : S.hist.has(k) ? 'sem compra no UAU' : S.histPedindo.has(k) ? '…' : '—';
     return el('td',{class:'ult num'}, txt);
   }
-  const linhas = (r.recentes||[]).map(c=>`${fmtData(c.data)}  R$ ${fmtU(Number(c.preco))}  ${curto(c.fornecedor)}${c.obra_nome?'  · '+c.obra_nome:''}`);
-  const dica = r.fonte==='uau'
-    ? `Compras no UAU (${r.n}, em ${r.unidHist||'—'})${linhas.length?':\n'+linhas.join('\n'):''}`
-    : 'Última compra informada no mapa do UAU (este IC ainda não está no histórico importado)';
-  if (r.preco==null) return el('td',{class:'ult num', title:dica}, el('span',{class:'muted'}, refAtual()==='melhor12' ? 'nada em 12 meses' : 'nada em 3 anos'));
-  return el('td',{class:'ult num', title:dica},
+  if (r.fonte!=='uau'){
+    const dica = 'Última compra informada no mapa do UAU (este IC ainda não está no histórico importado)';
+    return el('td',{class:'ult num', title:dica}, fmtU(r.preco),
+      el('span',{class:'d'}, [fmtData(r.data), r.fornecedor?curto(r.fornecedor):''].filter(Boolean).join(' · ')));
+  }
+  const ev = eventosGraf(it, r);
+  if (r.preco==null) return el('td',Object.assign({class:'ult num tem-graf'}, ev), el('span',{class:'muted'},
+    refAtual()==='melhor12' ? 'nada em 12 meses' : refAtual()==='melhor36' ? 'nada em 3 anos' : 'só compras fora da curva'));
+  return el('td',Object.assign({class:'ult num tem-graf'}, ev),
     fmtU(r.preco),
     el('span',{class:'d'}, [fmtData(r.data), r.fornecedor?curto(r.fornecedor):''].filter(Boolean).join(' · ')),
     r.unidDif ? el('span',{class:'aviso-u'}, `⚠ no UAU é ${r.unidHist||'outra un.'}`) : null,
-    !r.unidDif && r.suspeito ? el('span',{class:'aviso-u'}, '⚠ muito abaixo: conferir') : null);
+    !r.unidDif && r.suspeito ? el('span',{class:'aviso-u'}, '⚠ muito abaixo: conferir') : null,
+    r.grupo && r.grupo.nFora ? el('span',{class:'d fora-n'}, `${r.grupo.nFora} fora da curva`) : null);
 }
-/* busca no banco o resumo do histórico dos ICs que ainda não estão em memória */
+/* busca no banco todas as compras dos ICs que ainda não estão em memória (os extremos saem em resumirHist) */
 function pedirHist(ics){
   if (!sb || !S.me) return;
   const falta = [...new Set(ics.map(icChave).filter(Boolean))].filter(k=>!S.hist.has(k) && !S.histPedindo.has(k));
   if (!falta.length) return;
   falta.forEach(k=>S.histPedindo.add(k));
-  sb.rpc('historico_ics', {p_ics: falta}).then(({data, error})=>{
-    falta.forEach(k=>S.histPedindo.delete(k));
-    if (error){
-      if (!/historico_ics|schema cache|does not exist/i.test(error.message||'')) toast('Não foi possível ler o histórico do UAU: '+error.message);
-      falta.forEach(k=>S.hist.set(k, [])); agendar(); return;
+  (async ()=>{
+    const linhas = [];
+    for (let i=0; i<falta.length; i+=80){ const parte = falta.slice(i, i+80);
+      linhas.push(...await todasLinhas(()=>sb.from('compras_uau').select('ic, unid, data, fornecedor, preco, qtde, obra_nome')
+        .in('ic', parte).gt('preco', 0).order('id'))); }
+    return linhas;
+  })().then(linhas=>{
+    const grupos = new Map();
+    for (const x of linhas){
+      const k = icChave(x.ic), u = String(x.unid||''), ch = k+'|'+u;
+      if (!grupos.has(ch)) grupos.set(ch, {k, u, cs:[]});
+      grupos.get(ch).cs.push({data:x.data, fornecedor:x.fornecedor, preco:Number(x.preco), qtde:x.qtde==null?null:Number(x.qtde), obra_nome:x.obra_nome});
     }
     for (const k of falta) S.hist.set(k, []);
-    for (const row of (data||[])) S.hist.get(row.ic) ? S.hist.get(row.ic).push(row) : S.hist.set(row.ic, [row]);
-    agendar();
-  });
+    for (const g of grupos.values()) S.hist.get(g.k).push(resumirHist(g.k, g.u, g.cs));
+  }).catch(error=>{
+    if (!/compras_uau|schema cache|does not exist|PGRST205/i.test((error && error.message)||'')) toast('Não foi possível ler o histórico do UAU: '+((error && error.message)||error));
+    falta.forEach(k=>S.hist.set(k, []));
+  }).finally(()=>{ falta.forEach(k=>S.histPedindo.delete(k)); agendar(); });
 }
 
 function colarItens(id, itens){
