@@ -125,7 +125,8 @@ end $$;
 
 -- 6) Os avisos de uma mudança de etapa: quem recebe, em qual aparelho, e o texto -----------
 -- p_por = quem fez a mudança (não recebe). Sem linha = ninguém para avisar.
-create or replace function public.push_lista(p_id text, p_de text, p_para text, p_por uuid)
+-- p_numero = false: não conta o número do ícone (o gatilho só quer saber se há alguém para avisar).
+create or replace function public.push_lista(p_id text, p_de text, p_para text, p_por uuid, p_numero boolean default true)
 returns table (user_id uuid, endpoint text, p256dh text, auth text, titulo text, corpo text, url text, tag text, badge integer)
 language plpgsql stable security definer set search_path = public as $$
 declare
@@ -209,7 +210,7 @@ begin
 
   return query
     select s.user_id, s.endpoint, s.p256dh, s.auth, tit, txt, '#cot-' || p_id, 'cot-' || p_id,
-           public.push_pendentes(s.user_id)
+           case when p_numero then public.push_pendentes(s.user_id) end
       from public.equipe e
       join public.push_inscricoes s on s.user_id = e.user_id
      where e.papel = any (papeis)
@@ -254,7 +255,7 @@ begin
   begin
     select * into cfg from public.push_config where id = 1;
     if cfg.url is null or not cfg.ligado then return null; end if;
-    if not exists (select 1 from public.push_lista(new.id, de, pa, auth.uid())) then return null; end if;
+    if not exists (select 1 from public.push_lista(new.id, de, pa, auth.uid(), false)) then return null; end if;
     perform net.http_post(
       url     := cfg.url,
       body    := jsonb_build_object('id', new.id, 'de', de, 'para', pa, 'por', auth.uid()),
@@ -280,7 +281,7 @@ grant  execute on function public.push_salvar(text, text, text, text) to authent
 grant  execute on function public.push_remover(text)                  to authenticated;
 revoke execute on function public.push_devolvida(jsonb)               from public, anon, authenticated;
 revoke execute on function public.push_pendentes(uuid)                from public, anon, authenticated;
-revoke execute on function public.push_lista(text, text, text, uuid)  from public, anon, authenticated;
+revoke execute on function public.push_lista(text, text, text, uuid, boolean) from public, anon, authenticated;
 revoke execute on function public.push_mensagens(text, text, text, text, uuid) from public, anon, authenticated;
 revoke execute on function public.push_tirar_vencidas(text, text[])   from public, anon, authenticated;
 revoke execute on function public.push_ao_mudar_etapa()               from public, anon, authenticated;
