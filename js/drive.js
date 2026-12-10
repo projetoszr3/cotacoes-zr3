@@ -1,3 +1,5 @@
+/* número da cotação para os textos (prévio digitado à mão ainda não tem nº do UAU) */
+const driveNumCot = d => (d && d.numero) ? 'nº '+d.numero : 'sem nº';
 /* Cotações ZR3 — arquivos no Google Drive ("Drive de compras"), pela função "drive" do Supabase
    (supabase/functions/drive/index.ts). Ninguém entra com conta Google: a função entra como a conta
    da empresa e confere o login e o papel de quem pediu.
@@ -140,7 +142,7 @@ function usoDoArquivo(arq, comNome){
   for (const d of S.docs.values()){
     const l = [d.mapaPdf, ...revisoesMapa(d).map(r=>r.pdf), ...Object.values(d.anexos||{}).flat(), ...(Array.isArray(d.notas) ? d.notas : []),
       ...Object.values(d.fornecedores||{}).flatMap(f=>(f && Array.isArray(f.ocAnexos)) ? f.ocAnexos : [])];
-    if (l.some(a=>a && a.driveId===arq.id)) return 'usado na cot. nº '+d.numero;
+    if (l.some(a=>a && a.driveId===arq.id)) return 'usado na cot. '+driveNumCot(d);
   }
   const n = comNome ? numeroNoNome(arq.nome) : null;
   if (n && [...S.docs.values()].some(d=>Number(d.numero)===n)) return 'a cot. nº '+n+' já existe';
@@ -272,7 +274,7 @@ window.addEventListener('hashchange', ()=>{ if (DRV.modal) driveFecharModal(); }
 function driveEscolherOrcamento(id, forn){
   const d = S.docs.get(id) || {};
   const nome = forn.nome || forn.nomeInformado;
-  driveEscolher({titulo:'Orçamento de '+(nome ? curto(nome) : 'fornecedor'), sub:`Cotação nº ${d.numero} · escolha o PDF ou a foto do orçamento.`,
+  driveEscolher({titulo:'Orçamento de '+(nome ? curto(nome) : 'fornecedor'), sub:`Cotação ${driveNumCot(d)} · escolha o PDF ou a foto do orçamento.`,
     obra:obraDoc(d), pasta:'orcamentos', aceita:ehPdfOuImagem, accept:ACEITA_ORC, usado:a=>usoDoArquivo(a, false),
     aoDrive: arq=>driveOrcamentoDoDrive(id, forn, arq),
     aoComputador: fs=>carregarNaColuna(id, forn, fs)});
@@ -298,7 +300,7 @@ async function driveOrcamentoDoDrive(id, forn, arq){
 /* "↻ Recarregar mapa de cotação" com o Drive ligado */
 function driveEscolherMapaRev(id){
   const d = S.docs.get(id) || {};
-  driveEscolher({titulo:'Mapa de cotação novo', sub:`Cotação nº ${d.numero} · escolha o PDF novo do "Mapa de Cotação" do UAU. Antes de gravar, aparece o que mudou.`,
+  driveEscolher({titulo:'Mapa de cotação novo', sub:`Cotação ${driveNumCot(d)} · escolha o PDF novo do "Mapa de Cotação" do UAU. Antes de gravar, aparece o que mudou.`,
     obra:obraDoc(d), pasta:'mapas', aceita:ehPdf, accept:'application/pdf,.pdf', usado:a=>usoDoArquivo(a, true),
     aoDrive: async arq=>{ const b = await baixarArquivo({driveId:arq.id, mime:arq.mime}); lerRevMapa(id, new File([b], arq.nome, {type:'application/pdf'}), {drive:arq}); },
     aoComputador: fs=>lerRevMapa(id, fs[0])});
@@ -374,7 +376,7 @@ async function driveCopiarAntigos(){
         const dados = Object.assign(dadosDrive(d, x.info, nome), {origem:x.a.caminho});
         const r = await driveJson('enviar', {q:{obra:obraDoc(d)||'', tipo:x.info.tipo, dados}, corpo:blob, tipo, tempo:180000});
         novos.set(x.a.caminho, {driveId:r.id, nome:r.nome, link:r.link, mime:r.mime||tipo, nomeOriginal:nome});
-      } catch(e){ DRV.mig.erros.push(`cot. nº ${d.numero}: ${x.a.nome||x.a.caminho} (${e.message})`); }
+      } catch(e){ DRV.mig.erros.push(`cot. ${driveNumCot(d)}: ${x.a.nome||x.a.caminho} (${e.message})`); }
       DRV.mig.feitos++; agendar();
     }
     if (novos.size){
