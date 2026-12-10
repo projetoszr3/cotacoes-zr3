@@ -1592,7 +1592,7 @@ function blocoCheki(){
     el('td',{}, campoTxt(String(r.prioridade), v=>salvarRegra(r, {prioridade:v}), {k:'ck-n-'+r.id, ph:'Prioridade', type:'number'})),
     el('td',{}, el('label',{class:'small'}, el('input',{type:'checkbox', checked:r.ativo!==false, 'data-k':'ck-a-'+r.id, onchange:e=>salvarRegra(r, {ativo:e.target.checked})}), ' ativa')),
     el('td',{style:'text-align:right'}, el('button',{class:'x', title:'Apagar a regra', 'aria-label':'Apagar a regra '+r.valor,
-      onclick:()=>{ if (confirm(`Apagar a regra "${r.valor}"? Quem entrava por ela não entra mais (a partir do próximo login).`)) rpcCheki('cheki_regra_apagar', {p_id:r.id}, 'Regra apagada.'); }}, '×')));
+      onclick:async()=>{ if (await perguntar({titulo:'Apagar a regra?', destaque:r.valor, texto:'Quem entrava por ela não entra mais (a partir do próximo login).', sim:'Apagar', perigo:true})) rpcCheki('cheki_regra_apagar', {p_id:r.id}, 'Regra apagada.'); }}, '×')));
   b.append(el('div',{class:'rolagem'}, el('table',{class:'lista adm', id:'ck-regras'},
     el('thead',{}, el('tr',{}, ['Tipo','Nome no Cheki','Papel','Obra','Prioridade','',''].map(t=>el('th',{}, t)))),
     el('tbody',{}, C.regras.length ? C.regras.map(linhaRegra) : el('tr',{}, el('td',{colspan:'7', class:'muted small'}, 'Nenhuma regra ainda: ninguém entra pelo Cheki.'))))));
@@ -1648,9 +1648,9 @@ function blocoCheki(){
           el('td',{class:'small'}, a.ultimo_em ? fmtDH(a.ultimo_em) : ''),
           el('td',{}, l ? el('input',{type:'checkbox', checked:!!l.cheki_fixo, 'data-k':'ck-fx-'+a.email, title:'Fixo: o papel e a obra são os que você escolheu na Equipe; o Cheki só confirma quem é',
             'aria-label':'Papel fixo', onchange:e=>rpcCheki('cheki_fixar', {p_user_id:a.user_id, p_fixo:e.target.checked}, e.target.checked ? 'Papel fixo.' : 'O papel volta a vir das regras (no próximo login).')}) : null),
-          el('td',{style:'text-align:right'}, l && !eu ? el('button',{class:'btn mini', onclick:()=>{
+          el('td',{style:'text-align:right'}, l && !eu ? el('button',{class:'btn mini', onclick:async()=>{
             const bloq = !l.bloqueado;
-            if (bloq && !confirm(`Bloquear ${a.nome||a.email}? A pessoa sai na hora (nem o login antigo entra) e para de receber avisos.`)) return;
+            if (bloq && !(await perguntar({titulo:'Bloquear?', destaque:a.nome||a.email, texto:'A pessoa sai na hora (nem o login antigo entra) e para de receber avisos.', sim:'Bloquear', perigo:true}))) return;
             rpcCheki('cheki_bloquear', {p_user_id:a.user_id, p_bloqueado:bloq}, bloq ? 'Bloqueado.' : 'Desbloqueado.'); }}, l.bloqueado ? 'Desbloquear' : 'Bloquear') : null));
       }) : el('tr',{}, el('td',{colspan:'6', class:'muted small'}, 'Ninguém entrou pelo Cheki ainda.'))))));
 
@@ -1673,7 +1673,7 @@ function blocoCheki(){
       'Depois de ligada, o acesso dela vence à meia-noite também pelo login antigo: ela passa a entrar pelo Cheki.'),
     ligados.length ? el('ul',{class:'small', style:'margin:0'}, ligados.map(r=>el('li',{},
       `${r.nome}: ${C.lig.get(r.user_id).cheki_email} `,
-      el('a',{class:'link', href:'#', onclick:e=>{ e.preventDefault(); if (confirm(`Desligar ${r.nome} do Cheki? Ela volta a entrar só pelo login antigo.`))
+      el('a',{class:'link', href:'#', onclick:async e=>{ e.preventDefault(); if (await perguntar({titulo:'Desligar do Cheki?', destaque:r.nome, texto:'Ela volta a entrar só pelo login antigo.', sim:'Desligar'}))
         rpcCheki('cheki_ligar', {p_user_id:r.user_id, p_email:'', p_fixo:false}, `${r.nome}: desligada do Cheki.`); }}, 'desligar')))) : null));
   return b;
 }
