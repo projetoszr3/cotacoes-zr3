@@ -1117,7 +1117,7 @@ function mapaCartoes(id,d,M,podeEscolher){
 }
 
 /* ---- "+" do mapa: carregar o orçamento do fornecedor direto na coluna dele e abrir coluna para mais um fornecedor ---- */
-const aceitaFornecedor = d => d.status==='cotando';   // único lugar que diz se o mapa ainda aceita fornecedor/orçamento novo
+const aceitaFornecedor = d => d.status==='cotando' && ehCompras();   // único lugar que diz se o mapa ainda aceita fornecedor/orçamento novo
 const ACEITA_ORC = 'application/pdf,image/*';
 /* coluna nova vazia ("Fornecedor N"); devolve o id dela */
 async function novaColunaFornecedor(id, forns, log){
