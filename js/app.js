@@ -625,7 +625,7 @@ function viewSemConfig(){
     el('p',{class:'muted'}, 'Preencha o arquivo js/config.js com o endereço e a chave pública do projeto no Supabase. O passo a passo está no README.md do repositório.'))];
 }
 /* Entrada: pelo Cheki (e-mail e senha do Cheki, função entrar-cheki) ou, enquanto durar a troca,
-   pelo usuário antigo do Cotações (link embaixo). */
+   pelo usuário antigo do Cotações (link escondido: só aparece com ?antigo no endereço). */
 const ENTRAR = {antigo:false, email:'', erro:''};
 function trocarEntrada(antigo){ return e=>{ e.preventDefault(); ENTRAR.antigo = antigo; ENTRAR.erro = ''; render(); }; }
 function viewEntrar(){
@@ -647,7 +647,8 @@ function viewEntrar(){
     el('button',{class:'btn pri', type:'submit', id:'l-btn'}, 'Entrar'),
     ENTRAR.erro ? el('p',{class:'aviso', id:'l-erro', role:'alert'}, ENTRAR.erro) : null,
     el('p',{class:'small muted', style:'margin:0'}, 'Use o mesmo e-mail e a mesma senha do Cheki. Esqueceu a senha? Troque no Cheki.'),
-    el('a',{class:'link', href:'#', id:'l-trocar', onclick:trocarEntrada(true)}, 'Entrar com usuário antigo do Cotações'));
+    // login antigo escondido: só pelo endereço ...?antigo (reserva para o dev se o Cheki cair)
+    /[?&]antigo(=|&|$)/.test(location.search) ? el('a',{class:'link', href:'#', id:'l-trocar', onclick:trocarEntrada(true)}, 'Entrar com usuário antigo do Cotações') : null);
   return [el('section',{class:'painel entrar'}, f)];
 }
 async function entrarCheki(e){
@@ -665,7 +666,7 @@ async function entrarCheki(e){
       const {error} = await sb.auth.setSession({access_token:d.access_token, refresh_token:d.refresh_token});
       if (!error) return;                  // aplicarSessao cuida do resto
       msg = 'Não foi possível entrar: '+error.message;
-    } else if (r.status===404) msg = 'O login pelo Cheki ainda não foi ligado. Use o usuário antigo do Cotações.';
+    } else if (r.status===404) msg = 'O login pelo Cheki está fora do ar. Avise o Pedro.';
     else if (d && d.erro) msg = d.erro;
   } catch(_){ msg = 'Sem conexão. Confira a internet e tente de novo.'; }
   ENTRAR.erro = msg;
