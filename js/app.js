@@ -72,18 +72,33 @@ const numOC = f => f.oc || f.pedido || '';   // "Nº do pedido" das cotações a
 /* ---------- papéis (tabela "equipe" no Supabase; só o SQL Editor muda) ---------- */
 /* compras: monta, faz a OC e o pedido · diretoria: a única que aprova (etapas 2 e 5)
    gerente_obras: vê tudo e confirma chegada em qualquer obra · obra: confirma chegada; com obra_id, só a obra dele */
-const PAPEL_NOME = {compras:'Compras', diretoria:'Diretoria', gerente_obras:'Gerente de obras', obra:'Obra'};
+const PAPEL_NOME = {compras:'Compras', diretoria:'Diretoria', gerente_obras:'Gerente de obras', obra:'Obra', dev:'Desenvolvedor'};
 const papel = () => typeof S.papel==='string' && PAPEL_NOME[S.papel] ? S.papel : null;
 const ehCompras = () => papel()==='compras';
 const ehDiretoria = () => papel()==='diretoria';
 const ehGerente = () => papel()==='gerente_obras';
 const ehObra = () => papel()==='obra';
-const podeMexer = () => ehCompras() || ehDiretoria();     // escritório: orçamento, Drive, histórico do UAU
+const ehDev = () => papel()==='dev';
+/* Quem pode o quê: o ÚNICO lugar com as permissões da tela (o banco confere de novo em equipe.sql).
+   dev (desenvolvedor) pode tudo, em qualquer obra. A diretoria também monta, mas aprovar é só dela (e do dev). */
+const PODE = {
+  montar:    ['compras','diretoria','dev'],                    // criar, editar, fornecedores, "+", recarregar, OC, pedido, anexos, links
+  aprovar:   ['diretoria','dev'],                              // aprovar ou devolver cotação e OC
+  escritorio:['compras','diretoria','dev'],                    // Drive, orçamentos, histórico do UAU, ligar ao orçamento, excluir
+  precos:    ['compras','diretoria','gerente_obras','dev'],    // ver o mapa de preços (a obra não vê)
+  equipe:    ['dev'],                                          // tela "Equipe e obras"
+};
+function pode(acao, d){
+  const p = papel(); if (!p) return false;
+  if (acao==='confirmar') return p==='dev' || p==='gerente_obras' || (p==='obra' && daMinhaObra(d));   // chegada na obra
+  return (PODE[acao]||[]).includes(p);
+}
+const podeMexer = () => pode('escritorio');
 /* obra da cotação: a gravada no envio para aprovação ou, em cotação antiga, a achada pelo nome da obra do mapa */
 const obraDoc = d => (d && d.obraId) || obraDaCotacao(d || {});
 const daMinhaObra = d => !(ehObra() && S.obraId) || obraDoc(d)===S.obraId;
-const podeConfirmar = d => ehGerente() || (ehObra() && daMinhaObra(d));
-const nomeObra = oid => { const o = listaOrcs().find(x=>x.obra_id===oid); return o ? o.nome : (oid || ''); };
+const podeConfirmar = d => pode('confirmar', d);
+const nomeObra = oid => { const o = todasObras().find(x=>x.obra_id===oid); return o ? o.nome : (oid || ''); };
 const SEM_ACESSO = 'Seu login ainda não tem acesso liberado. Peça para o Pedro liberar.';
 
 /* ---------- Supabase ---------- */
@@ -208,10 +223,26 @@ function pedirOrcItens(oid){
     .catch(e=>{ S.orcItens.delete(oid); toast('Não foi possível ler o orçamento: '+(e.message||e)); });
 }
 const listaOrcs = () => Array.isArray(S.orcs) ? S.orcs : [];
+/* ---------- obras: lista oficial em public.obras (obras.sql). O orçamento liga pelo mesmo obra_id.
+   Sem a tabela (obras.sql ainda não rodou), vale a lista dos orçamentos, como antes. ---------- */
+async function lerObras(){
+  try {
+    const {data, error} = await sb.from('obras').select('obra_id, nome, ativa').order('nome');
+    if (error) throw error;
+    S.obras = data || [];
+  } catch(e){ S.obras = {erro: /obras|schema cache|does not exist|PGRST205|42P01/i.test((e && (e.message||e.code))||'') ? 'falta-tabela' : ((e && e.message)||String(e))}; }
+  autoCache.clear(); agendar();
+}
+function todasObras(){
+  if (!Array.isArray(S.obras)) return listaOrcs().map(o=>({obra_id:o.obra_id, nome:o.nome, nome_planilha:o.nome_planilha, ativa:true}));
+  return S.obras.map(o=>{ const r = listaOrcs().find(x=>x.obra_id===o.obra_id); return Object.assign({}, o, {nome_planilha: r ? r.nome_planilha : ''}); });
+}
+const obrasAtivas = () => todasObras().filter(o=>o.ativa!==false);
+const obrasCarregando = () => Array.isArray(S.obras) ? false : (S.obras===undefined || S.orcs===undefined);
 const OBRA_PARADAS = new Set(['residencial','obra','material','materiais','studio','edificio','scp','ltda','me','zr3','empreendimentos','administradora','bens','comercial','marketing','r0','r1','r2','r3']);
 /* a obra vem sempre do mapa de cotação (campo Obra/Empresa), sem escolher na mão */
 function obraDaCotacao(d){
-  const orcs = listaOrcs(); if (!orcs.length) return null;
+  const orcs = todasObras(); if (!orcs.length) return null;   // todas, até as desativadas: cotação antiga continua achando a obra
   const tk = s => new Set(tokens(s).filter(w=>!OBRA_PARADAS.has(w)));
   const alvo = tk([d.obra, d.empresa].join(' '));
   let melhor = null, pts = 0;
@@ -251,7 +282,7 @@ function orcAuto(oid, mapa, it){
   autoCache.set(ch, r); return r;
 }
 function orcItem(d, it){
-  const oid = obraDaCotacao(d); if (!oid) return null;
+  const oid = obraDaCotacao(d); if (!oid || !listaOrcs().some(o=>o.obra_id===oid)) return null;   // obra sem orçamento importado: sem coluna ZR3
   if (it.orcCodigo==='-') return {oid, semVinculo:true};
   const k = icChave(it.insumo);
   const cod0 = it.orcCodigo || (k ? S.depara.get(k) : null);
@@ -499,7 +530,8 @@ function chipSituacao(d, M){
 }
 function viewLista(){
   const out = [];
-  const prioObra = d => ((ehObra()||ehGerente()) && ['pedido','entrega'].includes(stKey(d))) ? 0 : 1;   // obra: primeiro o que está para chegar
+  const prioObra = d => ((ehObra()||ehGerente()) && ['pedido','entrega'].includes(stKey(d))) ? 0     // obra: primeiro o que está para chegar
+    : (ehDiretoria() && ['aprovacao','oc_aprovacao'].includes(stKey(d))) ? 0 : 1;                       // diretoria: primeiro o que espera aprovação
   const docs = [...S.docs.entries()].filter(([,d])=>daMinhaObra(d)).map(([id,d])=>({id,d,M:modelo(d)}))
     .sort((a,b)=>prioObra(a.d)-prioObra(b.d) || (Number(b.d.numero)||0)-(Number(a.d.numero)||0));
   const cont = {};
@@ -508,12 +540,13 @@ function viewLista(){
   out.push(el('div',{class:'barra'},
     el('h2',{},'Cotações'),
     el('span',{class:'esp'}),
-    el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder: ehObra() ? 'Buscar nº, obra ou material' : 'Buscar nº, obra, material ou fornecedor', value:S.busca,
+    el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder: !pode('precos') ? 'Buscar nº, obra ou material' : 'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
     podeMexer() ? botaoDrive() : null,
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras') : null,
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU') : null,
-    ehCompras() ? el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação') : null
+    pode('equipe') ? el('button',{class:'btn', onclick:()=>{S.equipeAberta=!S.equipeAberta; if(S.equipeAberta) lerEquipe(); render();}}, S.equipeAberta?'Fechar equipe e obras':'Equipe e obras') : null,
+    pode('montar') ? el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação') : null
   ));
   const av = avisoAcesso(); if (av) out.push(av);
   if (S.orcAberto && podeMexer()) out.push(painelOrc());
@@ -521,7 +554,8 @@ function viewLista(){
   out.push(el('div',{class:'filtros', role:'group', 'aria-label':'Filtrar por situação'},
     FILTROS.map(([k,l])=>el('button',{class:'filtro', 'aria-pressed':String(S.filtro===k), onclick:()=>{S.filtro=k; S.filtroMexido=true; render();}}, `${l} (${cont[k]||0})`))
   ));
-  if (S.novaAberta && ehCompras()) out.push(formNova());
+  if (S.equipeAberta && pode('equipe')) out.push(painelEquipe());
+  if (S.novaAberta && pode('montar')) out.push(formNova());
   if (S.erro) out.push(el('div',{class:'aviso'}, S.erro));
 
   const q = S.busca.trim().toLowerCase();
@@ -538,13 +572,13 @@ function viewLista(){
   if (!docs.length){
     painel.append(el('div',{class:'vazio'},
       el('h3',{}, S.loaded||S.erro ? 'Nenhuma cotação registrada ainda' : 'Carregando cotações…'),
-      el('p',{class:'muted'}, ehCompras() ? 'Cada cotação reúne os itens, o preço de cada fornecedor, a escolha, as aprovações, a ordem de compra e a entrega. Clique em Nova cotação para lançar a primeira.'
+      el('p',{class:'muted'}, pode('montar') ? 'Cada cotação reúne os itens, o preço de cada fornecedor, a escolha, as aprovações, a ordem de compra e a entrega. Clique em Nova cotação para lançar a primeira.'
         : 'Quando Compras lançar uma cotação, ela aparece aqui.')));
   } else if (!vis.length){
     painel.append(el('div',{class:'vazio'}, el('p',{},'Nenhuma cotação com esse filtro.')));
   } else {
     const tb = el('tbody');
-    const visaoObra = ehObra();   // obra não vê preço nem fornecedor que perdeu
+    const visaoObra = !pode('precos');   // obra não vê preço nem fornecedor que perdeu
     for (const {id,d,M} of vis){
       const mf = M.melhor && M.forns.find(f=>f.id===M.melhor);
       const us = usadosDe(M);
@@ -733,7 +767,7 @@ async function confirmarOrc(nome){
   const {data:n, error} = await sb.rpc('orcamento_importar', {p_obra:{obra_id:slugObra(nome), nome, nome_planilha:pend.nome_planilha, arquivo:pend.arquivo, data:pend.data, por_nome:quem().porNome}, p_itens:pend.itens});
   S.orcImp = false;
   if (error){ toast(faltaTabela(error) ? 'Falta rodar o arquivo supabase/orcamento.sql no Supabase.' : 'Importação não concluída: '+error.message); render(); return; }
-  S.orcPend = null; S.orcItens.delete(slugObra(nome));
+  S.orcPend = null; S.orcItens.delete(slugObra(nome)); lerObras();   // o import cria ou atualiza a obra
   toast(`Orçamento de ${nome} importado: ${fmtQ(n)} itens de material.`);
   await lerOrcamentos();
 }
@@ -743,7 +777,7 @@ async function confirmarOrc(nome){
 const NOVA = {obra:null, fase:'escolher', msg:'', arq:'', pend:null, manual:false, campos:{}};
 function novaReset(){ NOVA.fase='escolher'; NOVA.msg=''; NOVA.arq=''; NOVA.pend=null; }
 function formNova(){
-  const orcs = listaOrcs(), carregando = S.orcs===undefined, precisaObra = orcs.length > 0;
+  const orcs = obrasAtivas(), carregando = obrasCarregando(), precisaObra = orcs.length > 0;
   if (NOVA.obra && !orcs.some(o=>o.obra_id===NOVA.obra)) NOVA.obra = null;
   const ocupado = NOVA.fase==='lendo';
   const podePdf = !carregando && (!precisaObra || !!NOVA.obra) && !ocupado;
@@ -757,7 +791,7 @@ function formNova(){
     carregando ? el('p',{class:'muted small'},'Carregando as obras…')
     : precisaObra ? el('div',{class:'obras', role:'group', 'aria-label':'Obra'}, orcs.map(o=>el('button',{type:'button', class:'obra-op', 'aria-pressed':String(NOVA.obra===o.obra_id), title:o.nome_planilha||o.nome,
         onclick:()=>{ NOVA.obra = o.obra_id; if (!ocupado) novaReset(); render(); }}, o.nome)))
-    : el('p',{class:'muted small'},'Nenhuma obra com orçamento importado. Pode ir direto para o PDF.'));
+    : el('p',{class:'muted small'},'Nenhuma obra cadastrada. Pode ir direto para o PDF.'));
 
   const passo2 = el('div',{class:'passo'+(podePdf?'':' bloq')},
     el('div',{class:'passo-tit'}, el('span',{class:'n'},'2'), 'Escolha o PDF do mapa de cotação do UAU'),
@@ -833,36 +867,136 @@ async function criar(e){
   S.novaAberta=false; location.hash='cot-'+id; S.editando=true; agendar();
 }
 
+/* ---------- EQUIPE E OBRAS (só dev): obras cadastradas e quem tem qual papel ----------
+   O login (usuário e senha) continua sendo criado no painel do Supabase; aqui só se dá o papel.
+   Tudo grava por funções do banco que conferem papel = dev (equipe.sql e obras.sql). */
+const ADM = {obra:'', nova:{usuario:'', nome:'', cargo:'', papel:'obra', obra:''}};
+async function lerEquipe(){
+  try {
+    const {data, error} = await sb.from('equipe').select('user_id, usuario, nome, cargo, papel, obra_id').order('nome');
+    if (error) throw error;
+    S.equipe = data || [];
+  } catch(e){ S.equipe = {erro: (e && e.message) || String(e)}; }
+  agendar();
+}
+async function rpcDev(fn, args, okMsg){
+  const {error} = await sb.rpc(fn, args);
+  if (error){ toast(/schema cache|PGRST202/i.test(error.message||'') ? 'Falta rodar o equipe.sql e o obras.sql novos no Supabase.' : msgErro(error)); return false; }
+  if (okMsg) toast(okMsg);
+  await Promise.all([lerEquipe(), lerObras()]);
+  return true;
+}
+function selPapel(valor, onchange, k){
+  const s = el('select',{class:'cell-in', 'data-k':k, 'aria-label':'Papel', onchange});
+  for (const [v,t] of Object.entries(PAPEL_NOME)){ const o = el('option',{value:v}, t); if (v===valor) o.selected = true; s.append(o); }
+  return s;
+}
+function selObra(valor, onchange, k, desligado){
+  const s = el('select',{class:'cell-in', 'data-k':k, 'aria-label':'Obra', onchange, disabled: desligado ? true : null});
+  s.append(el('option',{value:''}, 'Todas as obras'));
+  for (const o of todasObras()){ if (o.ativa===false && o.obra_id!==valor) continue;
+    const op = el('option',{value:o.obra_id}, o.nome + (o.ativa===false ? ' (desativada)' : '')); if (o.obra_id===valor) op.selected = true; s.append(op); }
+  return s;
+}
+function painelEquipe(){
+  const p = el('section',{class:'painel equipe-adm', 'aria-label':'Equipe e obras'},
+    el('h3',{},'Equipe e obras'),
+    el('p',{class:'small muted', style:'margin:0'}, 'Só o desenvolvedor vê esta tela. O login (usuário e senha) é criado no painel do Supabase: Authentication → Users → Add user, com o e-mail usuario@'+DOMINIO_USUARIO+'. Depois, dê o acesso aqui.'));
+
+  // (a) obras
+  const bo = el('div',{class:'adm-bloco'}, el('h4',{},'Obras'));
+  if (S.obras && S.obras.erro==='falta-tabela') bo.append(el('div',{class:'aviso'}, 'Falta rodar o arquivo supabase/obras.sql no Supabase.'));
+  else if (S.obras && S.obras.erro) bo.append(el('div',{class:'aviso'}, 'Não foi possível ler as obras: '+S.obras.erro));
+  else if (!Array.isArray(S.obras)) bo.append(el('p',{class:'muted small'}, 'Carregando…'));
+  else {
+    bo.append(el('div',{class:'rolagem'}, el('table',{class:'lista adm'},
+      el('thead',{}, el('tr',{}, ['Obra','Código','Orçamento','Situação',''].map(t=>el('th',{}, t)))),
+      el('tbody',{}, todasObras().map(o=>el('tr',{class:o.ativa===false?'desativada':''},
+        el('td',{}, el('b',{}, o.nome)), el('td',{class:'muted small'}, o.obra_id),
+        el('td',{class:'small'}, listaOrcs().some(x=>x.obra_id===o.obra_id) ? 'importado' : el('span',{class:'muted'}, 'sem orçamento')),
+        el('td',{}, o.ativa===false ? el('span',{class:'chip st-pedido'}, 'Desativada') : el('span',{class:'chip st-aprovada'}, 'Ativa')),
+        el('td',{style:'text-align:right'}, el('button',{class:'btn mini', onclick:()=>rpcDev('obra_salvar', {p_obra_id:o.obra_id, p_nome:o.nome, p_ativa:o.ativa===false},
+          o.ativa===false ? `Obra reativada: ${o.nome}.` : `Obra desativada: ${o.nome}. Ela some da Nova cotação; as cotações dela continuam.`)}, o.ativa===false ? 'Reativar' : 'Desativar'))))))));
+    const nome = el('input',{class:'busca', 'data-k':'adm-obra', placeholder:'Nome da obra nova (ex.: Residencial Exemplo)', value:ADM.obra, oninput:e=>{ ADM.obra = e.target.value; agendar(); }});
+    const id = ADM.obra.trim() ? slugObra(ADM.obra.replace(/^\s*residencial\s+/i,'')) : '';
+    const existe = id && todasObras().find(o=>o.obra_id===id);
+    bo.append(el('div',{class:'barra'}, nome,
+      el('button',{class:'btn pri', disabled: !id || existe ? true : null, onclick:async()=>{ const n = ADM.obra.trim().replace(/^\s*residencial\s+/i,'');
+        if (await rpcDev('obra_salvar', {p_obra_id:id, p_nome:n, p_ativa:true}, `Obra cadastrada: ${n}.`)){ ADM.obra=''; render(); } }}, 'Adicionar obra'),
+      id ? el('span',{class:'small muted'}, existe ? `Já existe: ${existe.nome}` : `código: ${id}`) : null));
+  }
+
+  // (b) equipe
+  const be = el('div',{class:'adm-bloco'}, el('h4',{},'Equipe'));
+  if (S.equipe===undefined) be.append(el('p',{class:'muted small'}, 'Carregando…'));
+  else if (S.equipe && S.equipe.erro) be.append(el('div',{class:'aviso'}, 'Não foi possível ler a equipe: '+S.equipe.erro));
+  else {
+    const mudar = (r, campo, v) => {
+      const novo = Object.assign({nome:r.nome, cargo:r.cargo, papel:r.papel, obra_id:r.obra_id}, {[campo]:v});
+      if (novo.papel!=='obra') novo.obra_id = null;
+      rpcDev('equipe_mudar', {p_user_id:r.user_id, p_nome:novo.nome, p_cargo:novo.cargo, p_papel:novo.papel, p_obra:novo.obra_id || null}, `${novo.nome}: gravado.`);
+    };
+    be.append(el('div',{class:'rolagem'}, el('table',{class:'lista adm'},
+      el('thead',{}, el('tr',{}, ['Usuário','Nome','Cargo','Papel','Obra',''].map(t=>el('th',{}, t)))),
+      el('tbody',{}, S.equipe.map(r=>{ const eu = S.me && r.user_id===S.me.id;
+        return el('tr',{},
+          el('td',{class:'small'}, r.usuario || el('span',{class:'muted'}, 'entra com e-mail'), eu ? el('span',{class:'muted'}, ' (você)') : null),
+          el('td',{}, campoTxt(r.nome||'', v=>{ if (v) mudar(r,'nome',v); else toast('O nome não pode ficar vazio.'); }, {k:'eq-n-'+r.user_id, ph:'Nome'})),
+          el('td',{}, campoTxt(r.cargo||'', v=>mudar(r,'cargo',v), {k:'eq-c-'+r.user_id, ph:'Cargo'})),
+          el('td',{}, eu ? el('b',{}, PAPEL_NOME[r.papel]||r.papel) : selPapel(r.papel, e=>mudar(r,'papel',e.target.value), 'eq-p-'+r.user_id)),
+          el('td',{}, selObra(r.obra_id||'', e=>mudar(r,'obra_id',e.target.value), 'eq-o-'+r.user_id, r.papel!=='obra')),
+          el('td',{style:'text-align:right'}, eu ? null : el('button',{class:'x', title:'Tirar o acesso (o login continua existindo, só fica sem papel)', 'aria-label':'Tirar o acesso de '+(r.nome||''),
+            onclick:()=>{ if (confirm(`Tirar o acesso de ${r.nome}? A pessoa continua com o login, mas só vai poder olhar.`)) rpcDev('equipe_tirar', {p_user_id:r.user_id}, `${r.nome} ficou sem acesso.`); }}, '×')));
+      })))));
+    const N = ADM.nova;
+    const cx = (campo, ph, extra) => el('input', Object.assign({class:'cell-in', 'data-k':'adm-'+campo, placeholder:ph, 'aria-label':ph, value:N[campo], oninput:e=>{ N[campo]=e.target.value; }}, extra||{}));
+    be.append(el('div',{class:'adm-novo'},
+      el('b',{}, 'Dar acesso a um login'),
+      el('div',{class:'adm-campos'},
+        cx('usuario', 'Usuário (ex.: maria)', {autocapitalize:'none', spellcheck:'false'}), cx('nome', 'Nome'), cx('cargo', 'Cargo (ex.: Engenheiro)'),
+        selPapel(N.papel, e=>{ N.papel = e.target.value; if (N.papel!=='obra') N.obra=''; render(); }, 'adm-papel'),
+        selObra(N.obra, e=>{ N.obra = e.target.value; }, 'adm-obra-sel', N.papel!=='obra'),
+        el('button',{class:'btn pri', onclick:async()=>{
+          if (!N.usuario.trim() || !N.nome.trim()){ toast('Preencha o usuário e o nome.'); return; }
+          const ok = await rpcDev('equipe_dar_acesso', {p_usuario:N.usuario.includes('@') ? N.usuario.trim().toLowerCase() : normUsuario(N.usuario), p_nome:N.nome.trim(), p_cargo:N.cargo.trim(),
+            p_papel:N.papel, p_obra: N.papel==='obra' ? (N.obra||null) : null}, `Acesso dado a ${N.nome.trim()}.`);
+          if (ok){ ADM.nova = {usuario:'', nome:'', cargo:'', papel:'obra', obra:''}; render(); } }}, 'Dar acesso')),
+      el('p',{class:'small muted', style:'margin:0'}, 'O usuário tem de existir no Supabase (e-mail usuario@'+DOMINIO_USUARIO+'). Se a pessoa já tiver acesso, os dados dela são trocados pelos novos.')));
+  }
+  p.append(bo, be);
+  return p;
+}
+
 /* ---------- DETALHE ---------- */
 function viewDetalhe(id){
   const d = S.docs.get(id);
   const voltar = el('a',{class:'link', href:'#'}, '← Todas as cotações');
   if (!d) return [voltar, el('div',{class:'painel vazio'}, S.loaded ? 'Esta cotação foi apagada ou o link está errado.' : 'Carregando…')];
-  if (!ehObra()) pedirHist(Object.values(d.itens||{}).map(i=>i && i.insumo));   // a obra não vê o mapa de preços
+  if (pode('precos')) pedirHist(Object.values(d.itens||{}).map(i=>i && i.insumo));   // a obra não vê o mapa de preços
   const M = modelo(d);
   if (!daMinhaObra(d)) return [voltar, el('div',{class:'painel vazio'}, 'Esta cotação é de outra obra.')];
   const k = stKey(d), st = STATUS[k];
-  const edit = S.editando && k==='cotando' && ehCompras();
-  const visaoObra = ehObra();      // engenheiro/almoxarife: sem mapa de preços
+  const edit = S.editando && k==='cotando' && pode('montar');
+  const visaoObra = !pode('precos');      // engenheiro/almoxarife: sem mapa de preços
   const out = [voltar];
 
   const acoes = el('div',{class:'acoes'});
-  if (ehCompras()){
+  if (pode('montar')){
     if (k==='cotando'){
       acoes.append(el('button',{class:'btn', onclick:()=>{S.editando=!S.editando; S.colarAberto=false; render();}}, edit?'Concluir edição':'Editar preços e itens'));
       acoes.append(el('button',{class:'btn pri', onclick:()=>enviarAprovacao(id,d,M)}, 'Enviar para aprovação'));
     }
-    if (k==='aprovacao') acoes.append(el('button',{class:'btn', title:'Tira da aprovação para mudar alguma coisa', onclick:()=>mudarEtapa(id,'cotando','Puxou de volta para mudar a cotação')}, 'Puxar de volta para mudar'));
+    if (k==='aprovacao' && !pode('aprovar')) acoes.append(el('button',{class:'btn', title:'Tira da aprovação para mudar alguma coisa', onclick:()=>mudarEtapa(id,'cotando','Puxou de volta para mudar a cotação')}, 'Puxar de volta para mudar'));
     if (k==='aprovada') acoes.append(el('button',{class:'btn', title:'Volta para a etapa 1. Vai precisar de nova aprovação.', onclick:()=>mudarEtapa(id,'cotando','Reabriu a cotação (vai precisar de nova aprovação)')}, 'Reabrir cotação'));
     if (k==='aprovada' || k==='oc') acoes.append(el('button',{class:'btn pri', onclick:()=>enviarOC(id,d,M)}, 'Enviar OC para aprovação'));
-    if (k==='oc_aprovacao') acoes.append(el('button',{class:'btn', onclick:()=>mudarEtapa(id,'oc','Puxou a OC de volta para mudar')}, 'Puxar a OC de volta'));
+    if (k==='oc_aprovacao' && !pode('aprovar')) acoes.append(el('button',{class:'btn', onclick:()=>mudarEtapa(id,'oc','Puxou a OC de volta para mudar')}, 'Puxar a OC de volta'));
     if (k==='oc_aprovada'){
       acoes.append(el('button',{class:'btn', title:'Volta para a etapa 4. Vai precisar de nova aprovação.', onclick:()=>mudarEtapa(id,'oc','Reabriu a OC (vai precisar de nova aprovação)')}, 'Corrigir a OC'));
       acoes.append(el('button',{class:'btn ok', onclick:()=>marcarPedido(id,d,M)}, 'Pedido feito ao fornecedor'));
     }
     if (k==='pedido' && !Object.keys(d.entregas||{}).length) acoes.append(el('button',{class:'btn', onclick:()=>mudarEtapa(id,'oc_aprovada','Desfez o "pedido feito"')}, 'Desfazer pedido feito'));
   }
-  if (ehDiretoria() && (k==='aprovacao' || k==='oc_aprovacao')){
+  if (pode('aprovar') && (k==='aprovacao' || k==='oc_aprovacao')){
     const oc = k==='oc_aprovacao';
     acoes.append(el('button',{class:'btn', onclick:()=>{S.devolver={id, oc}; render(); setTimeout(()=>{ const t=document.getElementById('dev-motivo'); if(t) t.focus(); });}}, 'Devolver'));
     acoes.append(el('button',{class:'btn ok', onclick:()=> oc ? aprovarOC(id,d,M) : aprovarCotacao(id,d,M)}, oc ? 'Aprovar a OC' : 'Aprovar a cotação'));
@@ -893,7 +1027,7 @@ function viewDetalhe(id){
   const dev = devolucaoAtiva(d);
   if (dev) out.push(el('div',{class:'aviso ruim-aviso'}, el('b',{}, (k==='cotando' ? 'Cotação devolvida' : 'OC devolvida')+' pela diretoria'),
     ` (${dev.porNome||'diretoria'}, ${fmtDH(dev.em)}): `, el('span',{style:'white-space:pre-wrap'}, dev.motivo||'')));
-  if (S.devolver && S.devolver.id===id && ehDiretoria() && (k==='aprovacao' || k==='oc_aprovacao')) out.push(caixaDevolver(id, k==='oc_aprovacao'));
+  if (S.devolver && S.devolver.id===id && pode('aprovar') && (k==='aprovacao' || k==='oc_aprovacao')) out.push(caixaDevolver(id, k==='oc_aprovacao'));
 
   const fase3 = ['pedido','entrega','concluida'].includes(k);
   if (visaoObra){
@@ -909,7 +1043,7 @@ function viewDetalhe(id){
   }
 
   const obs = el('section',{class:'painel'}, el('h3',{},'Observações'));
-  if (k==='cotando' && ehCompras()) obs.append(campoArea(d.observacoes||'', v=>salvar(id,{observacoes:v}), 'h-obs'));
+  if (k==='cotando' && pode('montar')) obs.append(campoArea(d.observacoes||'', v=>salvar(id,{observacoes:v}), 'h-obs'));
   else obs.append(el('p',{style:'margin:0;white-space:pre-wrap'}, d.observacoes || el('span',{class:'muted'},'Sem observações.')));
   const hist = Array.isArray(d.historico) ? d.historico.slice().reverse() : [];
   out.push(el('div',{class:'grade'}, obs,
@@ -960,7 +1094,7 @@ function totalRefPe(M, edit){
 }
 function folhaMapa(id,d,M,edit){
   const {itens, forns, porItem, porForn} = M;
-  const podeEscolher = !edit && stKey(d)==='cotando' && ehCompras();
+  const podeEscolher = !edit && stKey(d)==='cotando' && pode('montar');
   const nF = forns.length;
 
   const h1 = el('tr',{},
@@ -1117,7 +1251,7 @@ function mapaCartoes(id,d,M,podeEscolher){
 }
 
 /* ---- "+" do mapa: carregar o orçamento do fornecedor direto na coluna dele e abrir coluna para mais um fornecedor ---- */
-const aceitaFornecedor = d => d.status==='cotando' && ehCompras();   // único lugar que diz se o mapa ainda aceita fornecedor/orçamento novo
+const aceitaFornecedor = d => d.status==='cotando' && pode('montar');   // único lugar que diz se o mapa ainda aceita fornecedor/orçamento novo
 const ACEITA_ORC = 'application/pdf,image/*';
 /* coluna nova vazia ("Fornecedor N"); devolve o id dela */
 async function novaColunaFornecedor(id, forns, log){
@@ -1523,7 +1657,8 @@ function devolucaoAtiva(d){
 }
 function suaVez(d){
   const q = stDe(d).quem;
-  return (q==='compras' && ehCompras()) || (q==='diretoria' && ehDiretoria()) || (q==='obra' && podeConfirmar(d));
+  // "Sua vez" segue o foco de cada papel: a diretoria também monta, mas a vez dela é aprovar
+  return (q==='compras' && (ehCompras() || ehDev())) || (q==='diretoria' && pode('aprovar')) || (q==='obra' && pode('confirmar', d));
 }
 function barraEtapas(d, M){
   const k = stKey(d), st = STATUS[k];
@@ -1555,7 +1690,7 @@ function painelAprovacao(id,d,M){
   const caixa = (rot, a, esperando, txt, oc) => a
     ? el('div',{class:'caixa feita'}, el('div',{}, el('div',{class:'rotulo'},rot), el('div',{class:'quem'}, el('b',{}, a.porNome||'Diretoria'), el('span',{class:'muted small'}, fmtDH(a.em)))), el('span',{class:'chip st-aprovada'},'Aprovado'))
     : el('div',{class:'caixa'+(esperando?' esperando':'')}, el('div',{}, el('div',{class:'rotulo'},rot), el('div',{class:'muted small'}, txt)),
-        esperando && ehDiretoria() ? el('div',{class:'acoes-link'},
+        esperando && pode('aprovar') ? el('div',{class:'acoes-link'},
           el('button',{class:'btn mini', onclick:()=>{S.devolver={id, oc}; render();}}, 'Devolver'),
           el('button',{class:'btn ok mini', onclick:()=> oc ? aprovarOC(id,d,M) : aprovarCotacao(id,d,M)}, 'Aprovar')) : null);
   const ac = aprovCot(d), ao = aprovOC(d);
@@ -1586,9 +1721,9 @@ function caixaDevolver(id, oc){
 /* etapas 4 a 7: nº e PDF da OC (por fornecedor), data do pedido e previsão de entrega */
 function painelOC(id,d,M){
   const k = stKey(d), st = STATUS[k];
-  const editaOC = ehCompras() && (k==='aprovada' || k==='oc');
-  const editaPed = ehCompras() && k==='oc_aprovada';
-  const editaPrev = ehCompras() && ['oc_aprovada','pedido','entrega'].includes(k);
+  const editaOC = pode('montar') && (k==='aprovada' || k==='oc');
+  const editaPed = pode('montar') && k==='oc_aprovada';
+  const editaPrev = pode('montar') && ['oc_aprovada','pedido','entrega'].includes(k);
   const comPedido = st.feitas>=6;
   const p = el('section',{class:'painel oc'}, el('h3',{}, comPedido ? 'Ordem de compra e pedido' : 'Ordem de compra'));
   if (st.feitas<3){ p.append(el('p',{class:'muted', style:'margin:0'}, 'Depois que a diretoria aprovar a cotação, Compras faz a OC no UAU e lança aqui o nº e o PDF.')); return p; }
@@ -1601,7 +1736,7 @@ function painelOC(id,d,M){
     const inp = el('input',{type:'file', accept:'application/pdf,image/*', multiple:true, hidden:true, onchange:async e=>{ const fs=[...e.target.files]; e.target.value=''; await enviarPdfOC(id,f,fs); }});
     const campo = (rot, conteudo) => el('label',{class:'oc-campo'}, el('span',{class:'rotulo'}, rot), conteudo);
     const caixa = el('div',{class:'f'},
-      el('div',{class:'barra'}, el('b',{}, f.nome ? curto(f.nome) : 'Fornecedor'), ehObra() ? null : el('span',{class:'muted small'}, 'R$ '+fmtR(M.porForn[f.id].escSub+M.porForn[f.id].frete))),
+      el('div',{class:'barra'}, el('b',{}, f.nome ? curto(f.nome) : 'Fornecedor'), !pode('precos') ? null : el('span',{class:'muted small'}, 'R$ '+fmtR(M.porForn[f.id].escSub+M.porForn[f.id].frete))),
       el('div',{class:'oc-campos'},
         campo('Nº da OC', editaOC ? campoTxt(numOC(f), v=>salvar(id,{fornecedores:{[f.id]:{oc:v}}}, `Nº da OC de ${curto(f.nome)}: ${v||'apagado'}`), {k:'oc-'+f.id, ph:'Nº da OC no UAU'}) : el('b',{}, numOC(f)||'—')),
         comPedido ? campo('Pedido feito em', editaPed ? campoTxt(f.pedidoEm||'', v=>salvar(id,{fornecedores:{[f.id]:{pedidoEm:v}}}), {k:'pe-'+f.id, type:'date', ph:'Data do pedido'}) : el('b',{}, fmtData(f.pedidoEm)||'—')) : null,
@@ -1666,15 +1801,15 @@ function painelAnexos(id,d,M){
     const lista = Array.isArray(anexos[f.id]) ? anexos[f.id] : [];
     const inp = el('input',{type:'file', accept:'application/pdf,image/*', multiple:true, hidden:true, onchange:async e=>{ await enviarAnexos(id,f,[...e.target.files]); e.target.value=''; }});
     const caixa = el('div',{class:'f'},
-      el('div',{class:'barra'}, el('b',{}, f.nome?curto(f.nome):'Fornecedor'), el('span',{class:'esp'}), ehCompras() ? [inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ Anexar')] : null),
+      el('div',{class:'barra'}, el('b',{}, f.nome?curto(f.nome):'Fornecedor'), el('span',{class:'esp'}), pode('montar') ? [inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ Anexar')] : null),
       lista.length ? el('ul',{}, lista.map(a=>el('li',{}, '📄',
           el('a',{class:'link', href:'#', onclick:e=>{e.preventDefault(); abrirAnexo(a);}}, a.nome||'arquivo'),
-          stKey(d)==='cotando' && ehCompras() && /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'') ? el('button',{class:'btn mini', title:'Lê quantidade e preço de cada linha e liga aos itens da cotação', disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>lerAnexo(id,f,a)}, 'Ler preços') : null,
-          ehCompras() ? el('button',{class:'x', title:'Tirar anexo', 'aria-label':'Tirar anexo', onclick:()=>tirarAnexo(id,f,a)},'×') : null)))
+          stKey(d)==='cotando' && pode('montar') && /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'') ? el('button',{class:'btn mini', title:'Lê quantidade e preço de cada linha e liga aos itens da cotação', disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>lerAnexo(id,f,a)}, 'Ler preços') : null,
+          pode('montar') ? el('button',{class:'x', title:'Tirar anexo', 'aria-label':'Tirar anexo', onclick:()=>tirarAnexo(id,f,a)},'×') : null)))
         : el('span',{class:'small muted'}, 'Nenhum arquivo.'));
-    if (ehCompras()) caixa.addEventListener('dragover', e=>{ e.preventDefault(); caixa.classList.add('solta'); });
+    if (pode('montar')) caixa.addEventListener('dragover', e=>{ e.preventDefault(); caixa.classList.add('solta'); });
     caixa.addEventListener('dragleave', ()=>caixa.classList.remove('solta'));
-    if (ehCompras()) caixa.addEventListener('drop', e=>{ e.preventDefault(); caixa.classList.remove('solta'); const fs=[...(e.dataTransfer&&e.dataTransfer.files||[])]; if(fs.length) enviarAnexos(id,f,fs); else toast('Solte um arquivo PDF ou imagem.'); });
+    if (pode('montar')) caixa.addEventListener('drop', e=>{ e.preventDefault(); caixa.classList.remove('solta'); const fs=[...(e.dataTransfer&&e.dataTransfer.files||[])]; if(fs.length) enviarAnexos(id,f,fs); else toast('Solte um arquivo PDF ou imagem.'); });
     p.append(caixa);
   }
   return p;
@@ -2085,7 +2220,7 @@ function painelLinks(id,d,M){
   if (lista && lista.erro==='falta-tabela'){ p.append(el('div',{class:'aviso'}, 'Falta criar a parte de links no banco: rode o arquivo supabase/fornecedor.sql no SQL Editor do Supabase.')); return p; }
   if (lista && lista.erro){ p.append(el('div',{class:'aviso'}, 'Não foi possível ler os links: '+lista.erro)); return p; }
   if (!lista){ p.append(el('p',{class:'muted'},'Carregando…')); return p; }
-  const aberto = stKey(d)==='cotando' && ehCompras();
+  const aberto = stKey(d)==='cotando' && pode('montar');
   p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, stKey(d)==='cotando'
     ? 'O fornecedor abre no celular, digita preço, marca, frete, pagamento e prazo, e cai direto na coluna dele. Ele não vê os outros preços.'
     : 'Os links param de aceitar preço quando a cotação sai de "Em cotação".'));
@@ -2202,7 +2337,7 @@ async function subirArquivos(id, pasta, arquivos){
   return novos;
 }
 async function enviarAnexos(id,f,arquivos){
-  if (!ehCompras()){ toast('Só Compras anexa orçamentos.'); return []; }
+  if (!pode('montar')){ toast('O seu acesso não anexa orçamentos.'); return []; }
   const novos = await subirArquivos(id, f.id, arquivos);
   if (!novos.length) return [];
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
@@ -2254,7 +2389,7 @@ async function tirarAnexo(id,f,a){
 /* ---------- Recarregar: revisão do mapa de cotação (PDF novo do UAU) e orçamento do fornecedor ---------- */
 
 /* Os botões de recarregar só aparecem com a cotação em montagem. */
-function aceitaRevisao(d){ return !!d && d.status==='cotando' && ehCompras(); }
+function aceitaRevisao(d){ return !!d && d.status==='cotando' && pode('montar'); }
 /* Docs antigos não têm mapaRev / mapaRevisoes: tudo lê com tolerância. */
 function revisoesMapa(d){ return Array.isArray(d && d.mapaRevisoes) ? d.mapaRevisoes.filter(r=>r && typeof r==='object') : []; }
 function ultRevMapa(d){ const rs = revisoesMapa(d); return rs.length ? rs[rs.length-1] : null; }
@@ -2635,13 +2770,13 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.obras=undefined; S.equipe=undefined; S.equipeAberta=false; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
   const mudou = !S.me || S.me.id!==u.id;
   if (mudou){ S.papel = undefined; S.papelNome = ''; S.cargo = ''; S.obraId = null; S.filtroMexido = false; }
   const nome = S.papelNome || (u.user_metadata && u.user_metadata.nome) || '';
   S.me = {id:u.id, email:u.email, nome};
   S.pedirNome = !!papel() && !nome;      // só pede o nome depois de ler a equipe (que já pode ter o nome); sem papel, só olha
-  if (mudou){ carregar(); ouvir(); lerOrcamentos(); lerConfig(); lerPapel(); }
+  if (mudou){ carregar(); ouvir(); lerOrcamentos(); lerObras(); lerConfig(); lerPapel(); }
   render();
 }
 

@@ -27,7 +27,8 @@ Arquivos:
 - `js/app.js`: a lógica
 - `js/config.js`: endereço e chave pública do Supabase (**preencher**)
 - `supabase/schema.sql`: tabela, função de mesclar o documento e pasta de anexos
-- `supabase/equipe.sql`: quem é quem (papéis), quem lê, cria e apaga cotação, e as funções que gravam (`cotacao_patch`) e mudam a etapa (`cotacao_etapa`), conferindo o papel de quem grava
+- `supabase/equipe.sql`: quem é quem (papéis), quem lê, cria e apaga cotação, e as funções que gravam (`cotacao_patch`) e mudam a etapa (`cotacao_etapa`), conferindo o papel de quem grava; também as funções da tela "Equipe e obras" (só o desenvolvedor)
+- `supabase/obras.sql`: lista oficial das obras (`public.obras`). A obra pode existir sem orçamento; importar o orçamento de uma obra cria ou atualiza a obra
 - `supabase/fornecedor.sql` + `fornecedor.html`: link secreto por fornecedor (vale 15 dias e só enquanto a cotação está "Em cotação"); o fornecedor, sem login, preenche preço, marca, frete, pagamento, prazo e validade, que caem direto na coluna dele. Ele só enxerga a própria coluna.
 - `supabase/historico.sql`: histórico de compras do UAU (importado pelo botão "Histórico do UAU", a partir do relatório "Feedback de compras" em .xlsx) e o resumo por IC usado no mapa: última compra, melhor 12 meses, melhor 3 anos
 - **PDFs**: "Criar pelo PDF do mapa do UAU" (em Nova cotação) monta a cotação com nº, data, obra, comprador e todos os itens do "Mapa de Cotação" impresso pelo UAU. Em cada PDF anexado ao fornecedor, "Ler preços" lê quantidade, preço e total de cada linha (PDF com texto direto; PDF escaneado ou foto pela leitura da imagem no próprio navegador, sem mandar o arquivo para fora), liga cada linha ao item da cotação pelo nome e pela quantidade e mostra tudo para conferir antes de gravar.
@@ -42,9 +43,17 @@ Arquivos:
 
 ### 2. Criar o banco
 1. No projeto, abra **SQL Editor** → **New query**.
-2. Cole o conteúdo inteiro de `supabase/schema.sql` e clique em **Run**. Deve aparecer "Success".
-   Depois faça o mesmo, nesta ordem, com `supabase/historico.sql` (histórico de compras do UAU), `supabase/fornecedor.sql` (link para o fornecedor preencher), `supabase/orcamento.sql` (orçamento das obras), `supabase/config.sql` (link do Drive de compras) e `supabase/equipe.sql` (papéis e etapas).
-   Sem o `equipe.sql`, o site fica só para olhar.
+2. Cole o conteúdo inteiro de cada arquivo e clique em **Run**, nesta ordem. Deve aparecer "Success".
+   1. `supabase/schema.sql` (base das cotações)
+   2. `supabase/historico.sql` (histórico de compras do UAU)
+   3. `supabase/fornecedor.sql` (link para o fornecedor preencher)
+   4. `supabase/orcamento.sql` (orçamento das obras)
+   5. `supabase/config.sql` (link do Drive de compras)
+   6. `supabase/equipe.sql` (papéis e etapas)
+   7. `supabase/obras.sql` (lista das obras)
+   8. os papéis de cada pessoa (veja "Equipe e papéis")
+
+   **Atenção:** o `schema.sql` tira as regras antigas e quem põe as novas é o `equipe.sql`. Rodado sozinho, o site fica sem acesso às cotações. Num banco que já está em uso, rode `schema.sql`, `equipe.sql`, `obras.sql` e os papéis **juntos, de uma vez** (dá para colar os quatro na mesma consulta, entre `begin;` e `commit;`: se der erro, nada muda) e publique o site novo logo em seguida.
 
 ### 3. Fechar o cadastro e criar os usuários
 1. **Authentication → Sign In / Providers → Email**: deixe o Email ligado e **desligue "Allow new users to sign up"**. Assim só entra quem for cadastrado.
@@ -75,20 +84,21 @@ Arquivos:
   ```
 
 ## Equipe e papéis
-Cada login precisa de uma linha na tabela `public.equipe`. Ela só muda pelo **SQL Editor** (o site só lê a linha da própria pessoa; ninguém se dá papel pelo site).
+Cada login precisa de uma linha na tabela `public.equipe`. Ela muda pelo **SQL Editor** ou, no site, pela tela **Equipe e obras** (botão na lista), que só o desenvolvedor vê. Os outros só leem a própria linha; ninguém se dá papel.
 
 | Papel | O que faz |
 |---|---|
 | `compras` | monta a cotação, faz a ordem de compra (OC) no UAU e lança o nº e o PDF, faz o pedido e anota a previsão de entrega |
-| `diretoria` | a única que aprova a cotação (etapa 2) e a OC (etapa 5); pode devolver com o motivo |
+| `diretoria` | a única que aprova a cotação (etapa 2) e a OC (etapa 5); pode devolver com o motivo. Também monta como Compras (cria, edita, fornecedores, OC e pedido) |
+| `dev` | desenvolvedor: pode tudo, em qualquer obra (montar, aprovar, confirmar a chegada) e cuida da equipe e das obras na tela "Equipe e obras". Aparece como "Desenvolvedor" |
 | `gerente_obras` | vê tudo e confirma a chegada do material em qualquer obra; não aprova nem monta |
 | `obra` | confirma a chegada do material, item por item. Com `obra_id`, só vê e só confirma as cotações daquela obra; sem `obra_id`, todas as obras. Não vê o mapa de preços |
 
 Sem linha na tabela: o site mostra "Seu acesso ainda não foi liberado" e fica só para olhar.
 
-`obra_id` é o mesmo id da obra em **Orçamentos das obras** (tabela `public.orcamentos`). Para ver os ids:
+`obra_id` é o código da obra na tabela `public.obras` (o mesmo de **Orçamentos das obras**). Para ver os códigos:
 ```sql
-select obra_id, nome from public.orcamentos order by nome;
+select obra_id, nome, ativa from public.obras order by nome;
 ```
 A cotação descobre a obra pelo nome da obra que veio do mapa do UAU (a mesma ligação da coluna "ZR3 · Orçamento") e grava essa obra quando Compras envia para aprovação.
 
@@ -109,7 +119,14 @@ on conflict (user_id) do update
   set usuario = excluded.usuario, nome = excluded.nome, cargo = excluded.cargo,
       papel = excluded.papel, obra_id = excluded.obra_id;
 ```
-Se aparecer "0 rows", o e-mail não bate com nenhum login criado. Na tela e no histórico aparece **nome + cargo** (há pessoas com o mesmo primeiro nome). Para tirar o acesso: `delete from public.equipe where usuario = 'maria';`.
+Se aparecer "0 rows", o e-mail não bate com nenhum login criado. Quem entra com e-mail de verdade (com `@`) usa o mesmo bloco com `usuario` = `null` e o e-mail dele no `where`. Na tela e no histórico aparece **nome + cargo** (há pessoas com o mesmo primeiro nome). Para tirar o acesso: `delete from public.equipe where usuario = 'maria';`.
+
+## Equipe e obras (tela do desenvolvedor)
+- Só aparece para o papel `dev`, num botão na lista de cotações.
+- **Obras**: lista com código, se já tem orçamento importado e se está ativa. "Adicionar obra" cria a obra pelo nome (o código sai do nome, sem "Residencial"). "Desativar" tira a obra da Nova cotação; as cotações dela continuam.
+- **Equipe**: muda nome, cargo, papel e obra de cada pessoa, ou tira o acesso (o login continua existindo, só fica sem papel). O próprio desenvolvedor não consegue tirar o papel dele.
+- **Dar acesso a um login**: o login (usuário e senha) é criado antes no painel do Supabase (Authentication → Users → Add user, com o e-mail `usuario@zr3.local`). Depois, aqui, digite o usuário, nome, cargo e papel.
+- No banco, tudo isso passa por funções (`obra_salvar`, `equipe_dar_acesso`, `equipe_mudar`, `equipe_tirar`) que recusam quem não é `dev`.
 
 ## As 8 etapas
 | Processo | Etapa | Quem faz |
@@ -123,6 +140,7 @@ Se aparecer "0 rows", o e-mail não bate com nenhum login criado. Na tela e no h
 | 3 · Finalização | 7 Pedido feito: data do pedido e previsão de entrega | Compras |
 | | 8 Confirmação da obra: o que chegou, item por item | Obra ou gerente de obras |
 
+Diretoria e desenvolvedor também podem fazer as etapas de Compras; o desenvolvedor faz todas.
 A cotação fica **Concluída** quando tudo chegou; se chegou só uma parte, fica **Entrega parcial**.
 As travas também valem no banco: a etapa só muda pela função `cotacao_etapa`, que confere o papel; depois de aprovada, preço, item e escolha não mudam mais (só reabrindo); a obra só grava a chegada do material.
 Cotações antigas continuam valendo: "Em cotação" = etapa 1, "Aguardando aprovação" = etapa 2 (agora só falta a diretoria), "Aprovada" = etapa 3 e "Pedido feito" = etapa 7 (falta a obra confirmar).
