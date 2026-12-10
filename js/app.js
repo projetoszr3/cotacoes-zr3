@@ -206,6 +206,154 @@ function botaoDrive(){
     el('button',{class:'btn mini', title:'Trocar o link do Drive', 'aria-label':'Trocar o link do Drive', onclick:definirDrive}, '✎'));
 }
 
+/* ---------- avisos no celular e no computador (🔔) ----------
+   O navegador dá uma "inscrição" (endereço de entrega + chaves), que fica no Supabase (supabase/push.sql).
+   Quando uma cotação muda de etapa, o banco chama a Edge Function "notificar", que manda o aviso
+   (o sw.js mostra). No iPhone só funciona pelo atalho na Tela de Início (iOS 16.4 ou mais novo).
+   Número no ícone = o que espera por mim (o mesmo cálculo do banco, em push_pendentes). */
+const VAPID = String(CFG.VAPID_PUBLIC_KEY || '').trim();
+const ehIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints > 1);
+const ehAtalho = () => !!((window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone===true);
+const temPush = () => !!('serviceWorker' in navigator && window.PushManager && window.Notification);
+const donoAvisos = () => { try { return localStorage.getItem('avisosDe') || ''; } catch(_){ return ''; } };
+const marcarDonoAvisos = uid => { try { if (uid) localStorage.setItem('avisosDe', uid); else localStorage.removeItem('avisosDe'); } catch(_){} };
+function chaveVapidBytes(){
+  const t = VAPID.replace(/-/g,'+').replace(/_/g,'/'), b = atob(t + '='.repeat((4 - t.length % 4) % 4));
+  return Uint8Array.from(b, c=>c.charCodeAt(0));
+}
+function mesmaChave(sub){
+  const k = sub && sub.options && sub.options.applicationServerKey;
+  if (!k) return true;
+  const a = new Uint8Array(k), b = chaveVapidBytes();
+  return a.length===b.length && a.every((x,i)=>x===b[i]);
+}
+async function inscricaoAtual(){
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+async function guardarInscricao(sub){
+  const j = sub.toJSON();
+  const {error} = await sb.rpc('push_salvar', {p_endpoint:j.endpoint, p_p256dh:j.keys && j.keys.p256dh, p_auth:j.keys && j.keys.auth, p_user_agent:navigator.userAgent.slice(0,300)});
+  if (error) throw error;
+}
+/* estado do botão ao entrar: ligado | desligado | bloqueado | iphone (fora do atalho) | iphone-velho; null = sem botão */
+async function lerPush(){
+  const meu = S.me && S.me.id;
+  if (!VAPID || !papel() || !meu){ S.push = null; agendar(); return; }
+  if (!temPush()){ S.push = ehIOS() ? {estado: ehAtalho() ? 'iphone-velho' : 'iphone'} : null; agendar(); return; }
+  if (Notification.permission==='denied'){ S.push = {estado:'bloqueado'}; agendar(); return; }
+  let estado = 'desligado';
+  try {
+    const sub = await inscricaoAtual();
+    if (sub && Notification.permission==='granted' && mesmaChave(sub) && donoAvisos()===meu){
+      estado = 'ligado';
+      guardarInscricao(sub).catch(()=>{});   // confirma no banco (se o banco perdeu, grava de novo)
+    }
+  } catch(_){}
+  if (S.me && S.me.id===meu){ S.push = {estado}; agendar(); }
+}
+function msgAvisos(e){
+  const m = (e && (e.message || e.code)) || String(e || '');
+  if (/push_salvar|schema cache|PGRST202|42883/i.test(m)) return 'Os avisos ainda não foram ligados no servidor. Peça para o Pedro rodar o supabase/push.sql.';
+  if (e && e.name==='NotAllowedError') return 'O navegador não deixou ligar os avisos.';
+  if (e && (e.name==='AbortError' || e.name==='InvalidStateError' || e.name==='NotSupportedError')) return 'Este navegador não conseguiu ligar os avisos. Tente pelo Chrome, Edge ou, no iPhone, pelo atalho do app.';
+  return e && e.code ? msgErro(e) : 'Não foi possível ligar os avisos: ' + m;
+}
+async function registroSW(){
+  let reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) reg = await navigator.serviceWorker.register('sw.js');
+  return Promise.race([navigator.serviceWorker.ready, new Promise((_,n)=>setTimeout(()=>n(new Error('o serviço de avisos do site não respondeu. Recarregue a página.')), 10000))]);
+}
+async function ligarAvisos(){
+  // a permissão é pedida logo no toque (o iPhone exige que venha direto do toque)
+  let perm = Notification.permission;
+  if (perm!=='granted'){
+    try { perm = await Notification.requestPermission(); } catch(_){ perm = 'default'; }
+  }
+  if (perm!=='granted'){
+    S.push = {estado: perm==='denied' ? 'bloqueado' : 'desligado'}; S.pushAjuda = perm==='denied';
+    if (perm!=='denied') toast('Os avisos não foram ligados.');
+    render(); return;
+  }
+  S.push = {estado:'desligado', ocupado:true}; render();
+  try {
+    const reg = await registroSW();
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && !mesmaChave(sub)){ await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:chaveVapidBytes()});
+    await guardarInscricao(sub);
+    marcarDonoAvisos(S.me && S.me.id);
+    S.push = {estado:'ligado'}; S.pushAjuda = false; ultimoNumero = null;
+    toast('Avisos ligados neste aparelho.');
+  } catch(e){ S.push = {estado:'desligado'}; toast(msgAvisos(e)); }
+  render();
+}
+async function desligarAvisos(semPerguntar){
+  if (!semPerguntar && !confirm('Desligar os avisos neste aparelho?')) return;
+  if (S.push) S.push.ocupado = true; render();
+  try {
+    const sub = await inscricaoAtual();
+    if (sub){ await sb.rpc('push_remover', {p_endpoint:sub.endpoint}); await sub.unsubscribe(); }
+  } catch(_){}
+  marcarDonoAvisos(null);
+  if (S.push) S.push = {estado:'desligado'};
+  if (!semPerguntar){ toast('Avisos desligados neste aparelho.'); render(); }
+}
+function cliqueAvisos(){
+  const P = S.push; if (!P || P.ocupado) return;
+  if (P.estado==='ligado') return desligarAvisos();
+  if (P.estado==='desligado') return ligarAvisos();
+  if (P.estado==='bloqueado' && Notification.permission!=='denied') return ligarAvisos();   // liberou nas configurações
+  S.pushAjuda = !S.pushAjuda; render();   // iPhone fora do atalho, iPhone antigo, bloqueado: explica
+}
+function botaoAvisos(){
+  const P = S.push; if (!P) return null;
+  const rot = P.ocupado ? '🔔 Ligando…' : ({ligado:'🔔 Avisos ligados', bloqueado:'🔕 Avisos bloqueados'}[P.estado] || '🔔 Avisos');
+  const dica = {ligado:'Você recebe aviso neste aparelho quando uma cotação precisa de você. Clique para desligar.',
+    desligado:'Receber aviso neste aparelho quando uma cotação precisar de você',
+    bloqueado:'Os avisos estão bloqueados neste navegador. Clique para ver como liberar.'}[P.estado] || 'Como receber avisos neste aparelho';
+  return el('button',{class:'btn'+(P.estado==='ligado' ? ' avisos-on' : ''), id:'btn-avisos', title:dica, 'aria-pressed':String(P.estado==='ligado'), disabled:!!P.ocupado, onclick:cliqueAvisos}, rot);
+}
+function ajudaAvisos(){
+  const P = S.push; if (!S.pushAjuda || !P) return null;
+  const txt = {
+    iphone: ['No iPhone, os avisos só funcionam pelo atalho do app: toque em ', el('b',{},'Compartilhar'), ' → ', el('b',{},'Adicionar à Tela de Início'),
+      ' e abra as Cotações pelo atalho. Lá, toque em 🔔 Avisos.'],
+    'iphone-velho': 'Para receber avisos, atualize o iPhone (iOS 16.4 ou mais novo) e abra as Cotações pelo atalho.',
+    bloqueado: ehIOS() ? 'Os avisos estão bloqueados. Libere em Ajustes → Notificações → Cotações e toque em 🔕 de novo.'
+      : 'Os avisos estão bloqueados neste navegador. Libere no cadeado ao lado do endereço do site (Notificações → Permitir) e toque em 🔕 de novo.',
+  }[P.estado];
+  if (!txt) return null;
+  return el('div',{class:'aviso avisos-ajuda', role:'status'}, el('span',{}, txt), ' ',
+    el('button',{class:'btn mini', onclick:()=>{ S.pushAjuda = false; render(); }}, 'Entendi'));
+}
+/* número no ícone do app: o que espera por mim */
+function pendentesParaMim(){
+  const p = papel(); if (!p) return 0;
+  let n = 0;
+  for (const d of S.docs.values()){
+    const k = stKey(d);
+    if ((p==='diretoria' || p==='dev') && (k==='aprovacao' || k==='oc_aprovacao')) n++;
+    else if (p==='compras' && (k==='aprovada' || k==='oc_aprovada' || devolucaoAtiva(d))) n++;
+    else if ((p==='gerente_obras' || (p==='obra' && daMinhaObra(d))) && (k==='pedido' || k==='entrega')) n++;
+  }
+  return n;
+}
+let ultimoNumero = null;
+function atualizarNumeroIcone(){
+  if (typeof navigator.setAppBadge!=='function') return;
+  if (S.me && (!S.loaded || S.papel===undefined)) return;   // ainda carregando: não mexe
+  const n = S.me ? pendentesParaMim() : 0;
+  if (n===ultimoNumero) return;
+  ultimoNumero = n;
+  (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(()=>{});
+}
+/* tocar no aviso com o site já aberto: o sw.js pede para abrir a cotação */
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e=>{
+  const m = e.data || {};
+  if (m.tipo==='abrir-cotacao' && /^#cot-[A-Za-z0-9]+$/.test(m.url || '')) location.hash = m.url.slice(1);
+});
+
 async function lerOrcamentos(){
   try {
     const [orcs, dp] = await Promise.all([
@@ -410,6 +558,7 @@ function render(){
     const n = app.querySelector('[data-k="'+CSS.escape(chave)+'"]');
     if (n){ n.value = val; n.focus(); try{ n.setSelectionRange(s0,s1); }catch(_){} }
   }
+  atualizarNumeroIcone();
 }
 function renderTopo(){
   const eu = document.getElementById('eu');
@@ -440,6 +589,7 @@ async function lerPapel(){
   if (S.me) S.pedirNome = !!papel() && !S.me.nome;
   if (!S.filtroMexido) S.filtro = filtroInicial();
   agendar();
+  lerPush();
 }
 
 /* ---------- telas de acesso ---------- */
@@ -482,7 +632,10 @@ async function salvarNome(e){
   if (error){ toast('Não foi possível salvar o nome: '+error.message); return; }
   S.me.nome = nome; S.pedirNome = false; render();
 }
-async function sair(){ await sb.auth.signOut(); }
+async function sair(){
+  if (S.push && S.push.estado==='ligado') await desligarAvisos(true);   // outro login neste aparelho não recebe os meus avisos
+  await sb.auth.signOut();
+}
 
 /* ---------- LISTA ---------- */
 function proxNumero(){ let mx=0; for(const d of S.docs.values()) mx=Math.max(mx, Number(d.numero)||0); return mx+1; }
@@ -542,6 +695,7 @@ function viewLista(){
     el('span',{class:'esp'}),
     el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder: !pode('precos') ? 'Buscar nº, obra ou material' : 'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
+    botaoAvisos(),
     podeMexer() ? botaoDrive() : null,
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras') : null,
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU') : null,
@@ -549,6 +703,7 @@ function viewLista(){
     pode('montar') ? el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação') : null
   ));
   const av = avisoAcesso(); if (av) out.push(av);
+  const avp = ajudaAvisos(); if (avp) out.push(avp);
   if (S.orcAberto && podeMexer()) out.push(painelOrc());
   if (S.histAberto && podeMexer()) out.push(painelHist());
   out.push(el('div',{class:'filtros', role:'group', 'aria-label':'Filtrar por situação'},
@@ -2830,9 +2985,9 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.obras=undefined; S.equipe=undefined; S.equipeAberta=false; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.obras=undefined; S.equipe=undefined; S.equipeAberta=false; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; S.push=undefined; S.pushAjuda=false; pararDeOuvir(); render(); return; }
   const mudou = !S.me || S.me.id!==u.id;
-  if (mudou){ S.papel = undefined; S.papelNome = ''; S.cargo = ''; S.obraId = null; S.filtroMexido = false; }
+  if (mudou){ S.papel = undefined; S.papelNome = ''; S.cargo = ''; S.obraId = null; S.filtroMexido = false; S.push = undefined; S.pushAjuda = false; }
   const nome = S.papelNome || (u.user_metadata && u.user_metadata.nome) || '';
   S.me = {id:u.id, email:u.email, nome};
   S.pedirNome = !!papel() && !nome;      // só pede o nome depois de ler a equipe (que já pode ter o nome); sem papel, só olha

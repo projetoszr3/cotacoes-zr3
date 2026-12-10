@@ -34,6 +34,7 @@ Arquivos:
 - **PDFs**: "Criar pelo PDF do mapa do UAU" (em Nova cotação) monta a cotação com nº, data, obra, comprador e todos os itens do "Mapa de Cotação" impresso pelo UAU. O "+" no cabeçalho da coluna de cada fornecedor (ou soltar o arquivo em cima dele) anexa o PDF ou a foto do orçamento e já lê quantidade, preço e total de cada linha (PDF com texto direto; PDF escaneado ou foto pela leitura da imagem no próprio navegador, sem mandar o arquivo para fora), liga cada linha ao item da cotação pelo nome e pela quantidade e mostra tudo para conferir antes de gravar. O 📎 ao lado do "+" mostra os arquivos já recebidos daquele fornecedor (abrir, "Ler preços" de novo, tirar).
 - `supabase/orcamento.sql`: orçamento de cada obra (aba Insumos do .xlsm, importado pelo botão "Orçamentos das obras", sem mão de obra) e a ligação IC → código M.xx. Vira a coluna "ZR3 · Orçamento" do mapa, como a coluna da ZR3 no mapa do UAU.
 - `supabase/config.sql`: guarda o link da pasta "Drive de compras" (botão 📁 no alto da lista; o ✎ troca o link). Fica no banco, e não no código, porque este repositório é público.
+- `supabase/push.sql` + `supabase/functions/notificar/`: avisos no celular e no computador (veja "Avisos no celular e no computador")
 
 ## Instalação (uma vez, uns 20 minutos)
 
@@ -144,6 +145,29 @@ Diretoria e desenvolvedor também podem fazer as etapas de Compras; o desenvolve
 A cotação fica **Concluída** quando tudo chegou; se chegou só uma parte, fica **Entrega parcial**.
 As travas também valem no banco: a etapa só muda pela função `cotacao_etapa`, que confere o papel; depois de aprovada, preço, item e escolha não mudam mais (só reabrindo); a obra só grava a chegada do material.
 Cotações antigas continuam valendo: "Em cotação" = etapa 1, "Aguardando aprovação" = etapa 2 (agora só falta a diretoria), "Aprovada" = etapa 3 e "Pedido feito" = etapa 7 (falta a obra confirmar).
+
+## Avisos no celular e no computador (🔔)
+- Na lista de cotações, o botão **🔔 Avisos** liga os avisos **naquele aparelho** (o navegador pergunta se pode). Cada aparelho liga o seu. Tocar de novo desliga; sair do login também desliga.
+- **iPhone**: só funciona pelo atalho na Tela de Início (iOS 16.4 ou mais novo). No Safari, toque em Compartilhar → Adicionar à Tela de Início, abra pelo atalho e toque em 🔔 Avisos.
+- Quem recebe (nunca quem fez a mudança):
+
+| Quando | Quem recebe |
+|---|---|
+| Cotação ou OC para aprovar | Diretoria e desenvolvedor |
+| Cotação ou OC aprovada; cotação ou OC devolvida (com o motivo) | Compras e desenvolvedor |
+| Pedido feito (com a previsão de entrega) | Obra (só a da obra dela; sem obra fixa, todas), gerente de obras e desenvolvedor |
+| Chegou parte do material; tudo chegou | Compras, gerente de obras e desenvolvedor |
+
+- **Número no ícone do app**: o que espera pela pessoa. Diretoria e desenvolvedor: cotações e OCs para aprovar. Compras: aprovadas (cotação e OC) e devolvidas. Gerente de obras: pedidos feitos e entregas parciais; obra: o mesmo, só da obra dela. Atualiza quando chega aviso e quando o site é aberto.
+- Tocar no aviso abre a cotação.
+- Peças: `supabase/push.sql` (aparelhos inscritos, gatilho que chama a função quando a etapa muda, e a lista de quem avisar), `supabase/functions/notificar/index.ts` (Edge Function que entrega o aviso) e `sw.js` (mostra o aviso e põe o número no ícone). A chave pública fica em `js/config.js` (`VAPID_PUBLIC_KEY`; vazia = sem botão). **A chave privada fica só no Supabase** (Edge Functions → Secrets), nunca no código.
+- O gatilho manda para a função só o nº interno da cotação, a etapa de antes e a de agora, com um segredo que nasce sorteado no banco (`push_config`) e nunca sai de lá: a função pergunta ao banco quem avisar, e o banco só responde com o segredo certo. Para parar os avisos sem apagar nada: `update public.push_config set ligado = false;`
+
+### Ligar os avisos (uma vez)
+1. **Edge Functions → Secrets**: crie `VAPID_PUBLIC_KEY` e `VAPID_PRIVATE_KEY` (o par fica num arquivo fora do repositório; a pública é a mesma do `js/config.js`).
+2. **Edge Functions → Deploy a new function → Via Editor**: nome `Notificar` (com N maiúsculo: é o endereço que o push.sql usa), cole o `supabase/functions/notificar/index.ts` e publique. Nas configurações da função, **desligue a verificação de JWT** (quem protege é o segredo).
+3. **SQL Editor**: rode o `supabase/push.sql` (liga também a extensão `pg_net`; se avisar que não conseguiu, ligue em Database → Extensions → pg_net e rode de novo).
+4. Publique o site. Se um aviso não chegar, veja Edge Functions → notificar → Logs.
 
 ## Custos
 O plano grátis do Supabase (500 MB de banco e 1 GB de arquivos) deve bastar para as cotações por bastante tempo. Projetos grátis param depois de uma semana sem uso e voltam com um clique no painel. Se isso atrapalhar, o plano Pro custa US$ 25 por mês.
