@@ -18,7 +18,7 @@ Mapa de cotação digital da ZR3 Empreendimentos. Substitui o mapa impresso do U
 | Página (HTML/CSS/JS, sem build) | este repositório, publicado no GitHub Pages |
 | Cotações | tabela `cotacoes` no Supabase (Postgres), um JSON por cotação |
 | PDFs e fotos (mapa, orçamentos, OC, notas) e as planilhas de origem (orçamento da obra, histórico do UAU) | Google Drive, pasta "ZR3 - COTAÇÃO", pela função `drive` do Supabase (veja "Arquivos no Google Drive"). Enquanto o Drive não estiver ligado, e para os arquivos antigos: pasta privada `anexos` no Supabase Storage |
-| Login | Supabase Auth (e-mail e senha, só para usuários criados pelo setor de Projetos) |
+| Login | O mesmo e-mail e a mesma senha do **Cheki**, pela função `entrar-cheki` do Supabase (veja "Entrar com o login do Cheki"). Enquanto durar a troca, também o usuário antigo do Cotações (Supabase Auth) |
 
 Arquivos:
 
@@ -39,6 +39,7 @@ Arquivos:
 - `supabase/orcamento.sql`: orçamento de cada obra (aba Insumos do .xlsm, importado pelo botão "Orçamentos das obras", sem mão de obra) e a ligação IC → código M.xx. Vira a coluna "ZR3 · Orçamento" do mapa, como a coluna da ZR3 no mapa do UAU.
 - `supabase/config.sql`: guarda o link da pasta "Drive de compras" (botão 📁 no alto da lista; o ✎ troca o link). Fica no banco, e não no código, porque este repositório é público.
 - `supabase/push.sql` + `supabase/functions/notificar/`: avisos no celular e no computador (veja "Avisos no celular e no computador")
+- `supabase/cheki.sql` + `supabase/functions/entrar-cheki/`: entrar com o login do Cheki; regras cargo/setor/permissão do Cheki → papel daqui (testes sem internet: `node supabase/testes/entrar-cheki-teste.mjs`)
 
 ## Instalação (uma vez, uns 20 minutos)
 
@@ -77,6 +78,41 @@ Arquivos:
 - **GitHub Pages** (Settings → Pages → Deploy from branch → `main` / root). No plano grátis do GitHub, isso só funciona com o repositório **público**. O código não tem dado nenhum da empresa: preços, fornecedores e PDFs ficam no Supabase, atrás do login.
 - Depois, em **Supabase → Authentication → URL Configuration**, coloque o endereço do site em **Site URL**.
 - Para testar antes de publicar, abra o `index.html` direto no navegador.
+
+## Entrar com o login do Cheki
+A tela de entrada pede o **e-mail e a senha do Cheki**. Quem ainda usa o login antigo clica em "Entrar com usuário antigo do Cotações" (fica até todo mundo passar para o Cheki; depois dá para tirar).
+
+**Como funciona**
+1. O site manda e-mail e senha, por HTTPS, para a função `entrar-cheki` do Supabase.
+2. A função entra no Cheki pelo endereço HTTPS do site do Cheki (`https://www.zr3-checklist.com.br/api`, que repassa para a API; a função recusa endereço `http://`), lê quem é a pessoa (`/v1/internal/auth/me`), o cargo, o setor e o grupo de acesso (`/v1/internal/users/{id}`) e as obras dela (`/v1/internal/users/{id}/enterprises`), sai do Cheki (logout) e esquece o token. **A senha não é guardada nem escrita em log.**
+3. O papel daqui vem das **regras** da tela "Equipe e obras" → "Acesso pelo Cheki": cargo (DIRETORIA, ADMINISTRADORES, INTERNOS, EXTERNOS), setor (ex.: Compras), permissão (ex.: `directorate:member`), grupo de acesso (DIRECTORATE, ADMIN, INTERNAL, EXTERNAL) ou o e-mail de uma pessoa. Se mais de uma regra servir, vale a de menor prioridade; no empate, Diretoria > Compras > Gerente de obras > Obra. O papel Desenvolvedor nunca vem do Cheki.
+4. Papel **obra**: a obra vem das obras da pessoa no Cheki, ligadas às obras daqui pelo código do empreendimento (mesma tela, "Obras"). Se a pessoa tiver mais de uma obra, ou o Cheki não mostrar as obras dela, crie uma regra por e-mail com a obra escolhida.
+5. **Quem não cai em regra nenhuma não entra** (nem para olhar): "Seu acesso ao Cotações ainda não foi liberado. Fale com o Pedro." A tentativa aparece em "Quem já entrou pelo Cheki", com o motivo.
+6. A função cria (só na primeira vez) o login do Supabase com o mesmo e-mail, grava o papel na tabela `equipe` (a mesma de sempre) e devolve a sessão.
+7. O acesso pelo Cheki **vale até a meia-noite** (a mesma regra do Cheki). No outro dia a pessoa entra de novo, e o papel é conferido de novo: quem saiu do Cheki, foi desativado ou perdeu a regra não entra mais. O Desenvolvedor não vence.
+
+**Por pessoa** (tela "Acesso pelo Cheki"):
+- **Fixo**: o papel e a obra são os que você escolheu na Equipe; o Cheki só confirma quem é. Mudar o papel ou a obra de quem entra pelo Cheki na Equipe já marca Fixo.
+- **Bloquear**: a pessoa sai na hora (nem o login antigo entra) e para de receber avisos no celular.
+- **Ligar um login antigo ao Cheki**: escolha a pessoa (ex.: `maria@zr3.local`) e o e-mail dela no Cheki. Ela continua sendo **a mesma conta** (histórico, avisos no celular, nome) e fica com o papel que já tem (fixo). Nada precisa ser migrado. Depois de ligada, o acesso dela vence à meia-noite também pelo login antigo: ela passa a entrar pelo Cheki. Quem já entra com o e-mail de verdade (ex.: o Desenvolvedor) é ligado sozinho na primeira entrada pelo Cheki, com o papel que já tinha.
+
+**Instalar (uma vez)**
+1. Rode `supabase/equipe.sql` e depois `supabase/cheki.sql` no SQL Editor (os dois podem rodar de novo).
+2. **Edge Functions → Deploy a new function → Via Editor**, nome **`entrar-cheki`** (assim, minúsculo), cole `supabase/functions/entrar-cheki/index.ts` e publique. Em **Details**, deixe **Verify JWT desligado** (quem entra ainda não tem login; a função se protege sozinha).
+3. **Edge Functions → Secrets** (todos opcionais):
+   - `CHEKI_TENANT_ID`: o id da ZR3 no Cheki (recomendado; quem for de outra empresa do Cheki não entra)
+   - `CHEKI_URL`: só se o endereço do Cheki mudar (padrão `https://www.zr3-checklist.com.br/api`; tem de ser `https://`)
+   - `CHEKI_DOMINIOS`: só aceita e-mails destes domínios (ex.: `zr3.com.br`)
+   - `CHEKI_LEITOR_EMAIL` e `CHEKI_LEITOR_SENHA`: uma conta do Cheki com `settings:manage`, só para ler as obras de cada pessoa (o Cheki só mostra as obras de alguém a quem tem essa permissão). Sem ela, a obra só vem para quem é administrador no Cheki; para os outros, use regra por e-mail com a obra
+   - `CHEKI_VALIDADE_HORAS`: troca "até a meia-noite" por N horas
+   - `ENTRAR_ORIGENS`: outro endereço do site, além de `https://projetoszr3.github.io`
+4. Na tela "Equipe e obras" → "Acesso pelo Cheki": crie as regras, ligue as obras e os logins antigos.
+5. Publique o site.
+
+**Segurança**
+- Senha errada 5 vezes no mesmo e-mail (ou 20 no mesmo IP) em 15 minutos: espera 15 minutos (o Cheki não tem esse freio no login dele). Guarda só o "hash" do e-mail e do IP.
+- A função só atende o site (`https://projetoszr3.github.io` e `http://127.0.0.1` para testes), desiste do Cheki em 8 segundos e responde sempre "E-mail ou senha incorretos." quando o Cheki recusa.
+- Um login bloqueado ou vencido não lê nem grava nada no banco (regra "restritiva" em todas as tabelas e na pasta `anexos`).
 
 ## Login por nome de usuário
 - Na tela de entrada a pessoa digita só o **usuário** (ex.: `maria`) e a senha. O site troca para minúsculas, tira acento, troca espaço por ponto e junta `@zr3.local` antes de entrar.

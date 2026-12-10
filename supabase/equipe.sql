@@ -38,6 +38,10 @@ create table if not exists public.equipe (
 alter table public.equipe add column if not exists usuario text;
 alter table public.equipe add column if not exists cargo text;
 alter table public.equipe add column if not exists obra_id text;
+-- login pelo Cheki (supabase/cheki.sql): acesso bloqueado pelo Pedro, ou vencido (o login pelo
+-- Cheki vale até a meia-noite). false/vazio = como sempre (login antigo, sem prazo).
+alter table public.equipe add column if not exists bloqueado boolean not null default false;
+alter table public.equipe add column if not exists valido_ate timestamptz;
 -- papéis aceitos (refeito sempre, para incluir papel novo numa tabela que já existe)
 alter table public.equipe drop constraint if exists equipe_papel_check;
 alter table public.equipe add constraint equipe_papel_check check (papel in ('compras','diretoria','gerente_obras','obra','dev'));
@@ -49,14 +53,20 @@ revoke insert, update, delete, truncate on public.equipe from authenticated;
 revoke all on public.equipe from anon;
 
 -- 2) Funções de apoio (rodam com permissão do dono, mas só olham o próprio login) --
+-- linha bloqueada ou vencida (login pelo Cheki) não vale; o papel dev não vence
+-- (o mesmo texto está no cheki.sql: mude os dois juntos)
 create or replace function public.meu_papel()
 returns text language sql stable security definer set search_path = public as $$
-  select papel from public.equipe where user_id = auth.uid()
+  select papel from public.equipe
+   where user_id = auth.uid() and not bloqueado
+     and (valido_ate is null or valido_ate > now() or papel = 'dev')
 $$;
 
 create or replace function public.minha_obra()
 returns text language sql stable security definer set search_path = public as $$
-  select nullif(btrim(obra_id), '') from public.equipe where user_id = auth.uid() and papel = 'obra'
+  select nullif(btrim(obra_id), '') from public.equipe
+   where user_id = auth.uid() and papel = 'obra' and not bloqueado
+     and (valido_ate is null or valido_ate > now())
 $$;
 
 -- nome + cargo, para o histórico (há pessoas com o mesmo primeiro nome)

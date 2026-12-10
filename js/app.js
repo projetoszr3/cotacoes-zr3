@@ -595,6 +595,7 @@ async function lerPapel(){
     S.cargo = (r && r.cargo) || '';
     S.obraId = (r && r.papel==='obra' && r.obra_id) || null;
     if (S.me && S.papelNome) S.me.nome = S.papelNome;     // o nome cadastrado na equipe vale mais que o digitado
+    if (!r && await acessoChekiAcabou()) return;
   } catch(e){ S.papel = {erro: /equipe|schema cache|does not exist|PGRST205|42P01/i.test((e && (e.message||e.code))||'') ? 'falta-tabela' : ((e && e.message)||String(e))}; }
   if (S.me) S.pedirNome = !!papel() && !S.me.nome;
   if (!S.filtroMexido) S.filtro = filtroInicial();
@@ -602,20 +603,75 @@ async function lerPapel(){
   lerPush();
 }
 
+/* Login pelo Cheki vale até a meia-noite (como no próprio Cheki); bloqueado pelo Pedro não entra.
+   Nesses casos o banco esconde a linha da equipe e não deixa ler nada: sai e pede para entrar de novo. */
+async function acessoChekiAcabou(){
+  if (!S.me) return false;
+  const {data, error} = await sb.rpc('cheki_meu_acesso');
+  if (error || (data!=='vencido' && data!=='bloqueado')) return false;   // sem o cheki.sql: como antes
+  ENTRAR.erro = data==='vencido' ? 'Seu login pelo Cheki vale até a meia-noite. Entre de novo.'
+    : 'Seu acesso ao Cotações foi bloqueado. Fale com o Pedro.';
+  ENTRAR.antigo = false;
+  toast(ENTRAR.erro);
+  await sb.auth.signOut();
+  return true;
+}
+document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState==='visible' && S.me && sb) acessoChekiAcabou(); });
+
 /* ---------- telas de acesso ---------- */
 function viewSemConfig(){
   return [el('section',{class:'painel entrar'},
     el('h3',{},'Falta ligar o banco de dados'),
     el('p',{class:'muted'}, 'Preencha o arquivo js/config.js com o endereço e a chave pública do projeto no Supabase. O passo a passo está no README.md do repositório.'))];
 }
+/* Entrada: pelo Cheki (e-mail e senha do Cheki, função entrar-cheki) ou, enquanto durar a troca,
+   pelo usuário antigo do Cotações (link embaixo). */
+const ENTRAR = {antigo:false, email:'', erro:''};
+function trocarEntrada(antigo){ return e=>{ e.preventDefault(); ENTRAR.antigo = antigo; ENTRAR.erro = ''; render(); }; }
 function viewEntrar(){
-  const f = el('form',{onsubmit:entrar},
+  if (ENTRAR.antigo){
+    const f = el('form',{onsubmit:entrar},
+      el('h3',{},'Entrar com usuário antigo do Cotações'),
+      el('label',{},'Usuário', el('input',{id:'l-usuario', type:'text', autocomplete:'username', autocapitalize:'none', spellcheck:'false', placeholder:'Ex.: maria', required:true})),
+      el('label',{},'Senha', el('input',{id:'l-senha', type:'password', autocomplete:'current-password', required:true})),
+      el('button',{class:'btn pri', type:'submit', id:'l-btn'}, 'Entrar'),
+      el('p',{class:'small muted', style:'margin:0'}, 'O acesso é criado pelo setor de Projetos. Esqueceu a senha? Peça para o Pedro trocar.'),
+      el('a',{class:'link', href:'#', id:'l-trocar', onclick:trocarEntrada(false)}, 'Entrar com o e-mail do Cheki'));
+    return [el('section',{class:'painel entrar'}, f)];
+  }
+  const f = el('form',{onsubmit:entrarCheki},
     el('h3',{},'Entrar'),
-    el('label',{},'Usuário', el('input',{id:'l-usuario', type:'text', autocomplete:'username', autocapitalize:'none', spellcheck:'false', placeholder:'Ex.: maria', required:true})),
-    el('label',{},'Senha', el('input',{id:'l-senha', type:'password', autocomplete:'current-password', required:true})),
+    el('label',{},'E-mail do Cheki', el('input',{id:'l-email', type:'email', autocomplete:'username', autocapitalize:'none', spellcheck:'false', placeholder:'Ex.: maria@empresa.com.br', required:true,
+      value:ENTRAR.email, oninput:e=>{ ENTRAR.email = e.target.value; }})),
+    el('label',{},'Senha do Cheki', el('input',{id:'l-senha', type:'password', autocomplete:'current-password', required:true})),
     el('button',{class:'btn pri', type:'submit', id:'l-btn'}, 'Entrar'),
-    el('p',{class:'small muted', style:'margin:0'}, 'O acesso é criado pelo setor de Projetos. Esqueceu a senha? Peça para o Pedro trocar.'));
+    ENTRAR.erro ? el('p',{class:'aviso', id:'l-erro', role:'alert'}, ENTRAR.erro) : null,
+    el('p',{class:'small muted', style:'margin:0'}, 'Use o mesmo e-mail e a mesma senha do Cheki. Esqueceu a senha? Troque no Cheki.'),
+    el('a',{class:'link', href:'#', id:'l-trocar', onclick:trocarEntrada(true)}, 'Entrar com usuário antigo do Cotações'));
   return [el('section',{class:'painel entrar'}, f)];
+}
+async function entrarCheki(e){
+  e.preventDefault();
+  const btn = document.getElementById('l-btn'), campoSenha = document.getElementById('l-senha');
+  const email = document.getElementById('l-email').value.trim().toLowerCase(), senha = campoSenha.value;
+  ENTRAR.email = email; ENTRAR.erro = '';
+  btn.disabled = true; btn.textContent = 'Entrando…';
+  let msg = 'Não foi possível entrar agora. Tente de novo em alguns minutos.';
+  try {
+    const r = await fetch(String(CFG.SUPABASE_URL||'').replace(/\/+$/,'') + '/functions/v1/entrar-cheki', {
+      method:'POST', headers:{'content-type':'application/json', apikey:CFG.SUPABASE_ANON_KEY}, body:JSON.stringify({email, senha})});
+    const d = await r.json().catch(()=>({}));
+    if (r.ok && d.access_token && d.refresh_token){
+      const {error} = await sb.auth.setSession({access_token:d.access_token, refresh_token:d.refresh_token});
+      if (!error) return;                  // aplicarSessao cuida do resto
+      msg = 'Não foi possível entrar: '+error.message;
+    } else if (r.status===404) msg = 'O login pelo Cheki ainda não foi ligado. Use o usuário antigo do Cotações.';
+    else if (d && d.erro) msg = d.erro;
+  } catch(_){ msg = 'Sem conexão. Confira a internet e tente de novo.'; }
+  ENTRAR.erro = msg;
+  btn.disabled = false; btn.textContent = 'Entrar';
+  render();
+  toast(msg);
 }
 /* Login por nome de usuário: o Supabase exige e-mail, então o usuário vira <usuario>@DOMINIO_USUARIO.
    Quem digitar um e-mail (com @) entra com ele mesmo, como antes. */
@@ -1376,6 +1432,7 @@ async function lerEquipe(){
     if (error) throw error;
     S.equipe = data || [];
   } catch(e){ S.equipe = {erro: (e && e.message) || String(e)}; }
+  await lerCheki();
   agendar();
 }
 async function rpcDev(fn, args, okMsg){
@@ -1400,7 +1457,7 @@ function selObra(valor, onchange, k, desligado){
 function painelEquipe(){
   const p = el('section',{class:'painel equipe-adm', 'aria-label':'Equipe e obras'},
     el('h3',{},'Equipe e obras'),
-    el('p',{class:'small muted', style:'margin:0'}, 'Só o desenvolvedor vê esta tela. O login (usuário e senha) é criado no painel do Supabase: Authentication → Users → Add user, com o e-mail usuario@'+DOMINIO_USUARIO+'. Depois, dê o acesso aqui.'));
+    el('p',{class:'small muted', style:'margin:0'}, 'Só o desenvolvedor vê esta tela. Quem entra pelo Cheki ganha o papel pelas regras de "Acesso pelo Cheki", mais abaixo. O login antigo (usuário e senha) é criado no painel do Supabase: Authentication → Users → Add user, com o e-mail usuario@'+DOMINIO_USUARIO+'. Depois, dê o acesso aqui.'));
 
   // (a) obras
   const bo = el('div',{class:'adm-bloco'}, el('h4',{},'Obras'));
@@ -1434,7 +1491,11 @@ function painelEquipe(){
     const mudar = (r, campo, v) => {
       const novo = Object.assign({nome:r.nome, cargo:r.cargo, papel:r.papel, obra_id:r.obra_id}, {[campo]:v});
       if (novo.papel!=='obra') novo.obra_id = null;
-      rpcDev('equipe_mudar', {p_user_id:r.user_id, p_nome:novo.nome, p_cargo:novo.cargo, p_papel:novo.papel, p_obra:novo.obra_id || null}, `${novo.nome}: gravado.`);
+      // quem entra pelo Cheki: papel ou obra mudados aqui ficam fixos (senão o próximo login refaria pela regra)
+      const lig = S.cheki && S.cheki.lig ? S.cheki.lig.get(r.user_id) : null;
+      const fixar = lig && lig.cheki_email && !lig.cheki_fixo && (campo==='papel' || campo==='obra_id');
+      rpcDev('equipe_mudar', {p_user_id:r.user_id, p_nome:novo.nome, p_cargo:novo.cargo, p_papel:novo.papel, p_obra:novo.obra_id || null}, `${novo.nome}: gravado.`+(fixar ? ' O papel ficou fixo (o Cheki não muda mais).' : ''))
+        .then(ok=>{ if (ok && fixar) rpcCheki('cheki_fixar', {p_user_id:r.user_id, p_fixo:true}); });
     };
     be.append(el('div',{class:'rolagem'}, el('table',{class:'lista adm'},
       el('thead',{}, el('tr',{}, ['Usuário','Nome','Cargo','Papel','Obra',''].map(t=>el('th',{}, t)))),
@@ -1463,8 +1524,166 @@ function painelEquipe(){
           if (ok){ ADM.nova = {usuario:'', nome:'', cargo:'', papel:'obra', obra:''}; render(); } }}, 'Dar acesso')),
       el('p',{class:'small muted', style:'margin:0'}, 'O usuário tem de existir no Supabase (e-mail usuario@'+DOMINIO_USUARIO+'). Se a pessoa já tiver acesso, os dados dela são trocados pelos novos.')));
   }
-  p.append(bo, be, driveBlocoDev());   // Drive: estado e cópia dos arquivos antigos (js/drive.js)
+  p.append(bo, be, blocoCheki(), driveBlocoDev());   // Drive: estado e cópia dos arquivos antigos (js/drive.js)
   return p;
+}
+
+/* ---------- ACESSO PELO CHEKI (só dev): regras cargo/permissão/setor → papel, obras ↔ empreendimentos,
+   quem já entrou e ligação dos logins antigos. Tudo grava por funções do cheki.sql (conferem papel = dev). ---------- */
+const CK = {nova:{tipo:'cargo', valor:'', papel:'compras', obra:'', prioridade:'100'}, ligar:{user:'', email:''}};
+const TIPO_CHEKI = {cargo:'Cargo', permissao:'Permissão', setor:'Setor', grupo:'Grupo de acesso', email:'E-mail (uma pessoa)'};
+const PAPEL_CHEKI = Object.fromEntries(Object.entries(PAPEL_NOME).filter(([k])=>k!=='dev'));
+const MOTIVO_CHEKI = {
+  regra:'pela regra', fixo:'papel fixo (escolhido por você)',
+  sem_regra:'nenhuma regra serve para o cargo, o setor ou as permissões dele',
+  sem_obra:'a obra dele no Cheki não está ligada a nenhuma obra daqui',
+  varias_obras:'tem mais de uma obra no Cheki: crie uma regra por e-mail com a obra',
+  obra_desconhecida:'o Cheki não mostrou as obras dele: crie uma regra por e-mail com a obra',
+  bloqueado:'bloqueado por você', inativo:'desativado no Cheki', outra_empresa:'é de outra empresa no Cheki'};
+async function lerCheki(){
+  try {
+    const [a, b, c, d] = await Promise.all([
+      sb.from('cheki_papeis').select('id, tipo, valor, papel, todas_obras, obra_id, prioridade, ativo').order('prioridade').order('id'),
+      sb.from('cheki_acessos').select('email, nome, user_id, resultado, motivo, papel, obra_id, cargos, setor, grupo, obras_cheki, entradas, ultimo_em').order('ultimo_em', {ascending:false}),
+      sb.from('equipe').select('user_id, cheki_email, cheki_fixo, bloqueado, valido_ate'),
+      sb.from('obras').select('obra_id, cheki_enterprise_id')]);
+    for (const x of [a, b, c, d]) if (x.error) throw x.error;
+    S.cheki = {regras:a.data||[], acessos:b.data||[], lig:new Map((c.data||[]).map(r=>[r.user_id, r])),
+      obras:new Map((d.data||[]).map(o=>[o.obra_id, o.cheki_enterprise_id||'']))};
+  } catch(e){
+    const m = (e && (e.message||e.code)) || String(e);
+    S.cheki = {erro: /cheki|schema cache|does not exist|PGRST20|42P01|42703/i.test(m) ? 'falta-sql' : m};
+  }
+  agendar();
+}
+async function rpcCheki(fn, args, okMsg){
+  const {error} = await sb.rpc(fn, args);
+  if (error){ toast(/schema cache|PGRST202/i.test(error.message||'') ? 'Falta rodar o arquivo supabase/cheki.sql no Supabase.' : msgErro(error)); await lerCheki(); return false; }
+  if (okMsg) toast(okMsg);
+  await Promise.all([lerEquipe(), lerObras()]);
+  return true;
+}
+function selOpcoes(opcoes, valor, onchange, k, rotulo, desligado){
+  const s = el('select',{class:'cell-in', 'data-k':k, 'aria-label':rotulo, onchange, disabled: desligado ? true : null});
+  for (const [v,t] of Object.entries(opcoes)){ const o = el('option',{value:v}, t); if (v===valor) o.selected = true; s.append(o); }
+  return s;
+}
+/* obra da regra (só papel obra): pela obra do Cheki, todas, ou uma obra escolhida */
+function opcoesObraRegra(){
+  const o = {'':'Pela obra do Cheki', '*':'Todas as obras'};
+  for (const x of todasObras()) if (x.ativa!==false) o[x.obra_id] = x.nome;
+  return o;
+}
+const obraDaRegra = r => r.papel!=='obra' ? '' : r.obra_id ? r.obra_id : r.todas_obras ? '*' : '';
+function salvarRegra(r, mud){
+  const n = Object.assign({tipo:r.tipo, valor:r.valor, papel:r.papel, obra:obraDaRegra(r), prioridade:r.prioridade, ativo:r.ativo}, mud);
+  return rpcCheki('cheki_regra_salvar', {p_id:r.id||null, p_tipo:n.tipo, p_valor:n.valor, p_papel:n.papel,
+    p_todas_obras: n.papel==='obra' && n.obra==='*', p_prioridade: parseInt(n.prioridade,10) || 100, p_ativo: n.ativo!==false,
+    p_obra_id: n.papel==='obra' && n.obra && n.obra!=='*' ? n.obra : null}, r.id ? 'Regra gravada.' : 'Regra criada.');
+}
+function blocoCheki(){
+  const b = el('div',{class:'adm-bloco', id:'adm-cheki'}, el('h4',{},'Acesso pelo Cheki'),
+    el('p',{class:'small muted', style:'margin:0'}, 'Quem entra com o e-mail e a senha do Cheki recebe o papel por estas regras. Quem não cai em regra nenhuma não entra (nem para olhar). '+
+      'O acesso vale até a meia-noite; no outro dia a pessoa entra de novo e o papel é conferido de novo.'));
+  if (S.cheki===undefined){ b.append(el('p',{class:'muted small'}, 'Carregando…')); return b; }
+  if (S.cheki.erro==='falta-sql'){ b.append(el('div',{class:'aviso'}, 'Falta rodar o arquivo supabase/cheki.sql no Supabase.')); return b; }
+  if (S.cheki.erro){ b.append(el('div',{class:'aviso'}, 'Não foi possível ler o acesso pelo Cheki: '+S.cheki.erro)); return b; }
+  const C = S.cheki;
+
+  // (1) regras
+  b.append(el('h5',{}, 'Regras: do Cheki para o papel daqui'));
+  const linhaRegra = r => el('tr',{class:r.ativo===false ? 'desativada' : ''},
+    el('td',{}, selOpcoes(TIPO_CHEKI, r.tipo, e=>salvarRegra(r, {tipo:e.target.value}), 'ck-t-'+r.id, 'Tipo')),
+    el('td',{}, campoTxt(r.valor, v=>{ if (v) salvarRegra(r, {valor:v}); else toast('Escreva o nome no Cheki.'); }, {k:'ck-v-'+r.id, ph:'Nome no Cheki'})),
+    el('td',{}, selOpcoes(PAPEL_CHEKI, r.papel, e=>salvarRegra(r, {papel:e.target.value}), 'ck-p-'+r.id, 'Papel')),
+    el('td',{}, r.papel==='obra' ? selOpcoes(opcoesObraRegra(), obraDaRegra(r), e=>salvarRegra(r, {obra:e.target.value}), 'ck-o-'+r.id, 'Obra') : el('span',{class:'muted'}, '—')),
+    el('td',{}, campoTxt(String(r.prioridade), v=>salvarRegra(r, {prioridade:v}), {k:'ck-n-'+r.id, ph:'Prioridade', type:'number'})),
+    el('td',{}, el('label',{class:'small'}, el('input',{type:'checkbox', checked:r.ativo!==false, 'data-k':'ck-a-'+r.id, onchange:e=>salvarRegra(r, {ativo:e.target.checked})}), ' ativa')),
+    el('td',{style:'text-align:right'}, el('button',{class:'x', title:'Apagar a regra', 'aria-label':'Apagar a regra '+r.valor,
+      onclick:async()=>{ if (await perguntar({titulo:'Apagar a regra?', destaque:r.valor, texto:'Quem entrava por ela não entra mais (a partir do próximo login).', sim:'Apagar', perigo:true})) rpcCheki('cheki_regra_apagar', {p_id:r.id}, 'Regra apagada.'); }}, '×')));
+  b.append(el('div',{class:'rolagem'}, el('table',{class:'lista adm', id:'ck-regras'},
+    el('thead',{}, el('tr',{}, ['Tipo','Nome no Cheki','Papel','Obra','Prioridade','',''].map(t=>el('th',{}, t)))),
+    el('tbody',{}, C.regras.length ? C.regras.map(linhaRegra) : el('tr',{}, el('td',{colspan:'7', class:'muted small'}, 'Nenhuma regra ainda: ninguém entra pelo Cheki.'))))));
+  const N = CK.nova;
+  b.append(el('div',{class:'adm-novo'},
+    el('b',{}, 'Nova regra'),
+    el('div',{class:'adm-campos'},
+      selOpcoes(TIPO_CHEKI, N.tipo, e=>{ N.tipo = e.target.value; }, 'ck-novo-tipo', 'Tipo'),
+      el('input',{class:'cell-in', 'data-k':'ck-novo-valor', placeholder:'Nome no Cheki (ex.: DIRETORIA)', 'aria-label':'Nome no Cheki', value:N.valor, oninput:e=>{ N.valor = e.target.value; }}),
+      selOpcoes(PAPEL_CHEKI, N.papel, e=>{ N.papel = e.target.value; render(); }, 'ck-novo-papel', 'Papel'),
+      selOpcoes(opcoesObraRegra(), N.obra, e=>{ N.obra = e.target.value; }, 'ck-novo-obra', 'Obra', N.papel!=='obra'),
+      el('input',{class:'cell-in', type:'number', 'data-k':'ck-novo-prio', placeholder:'Prioridade', 'aria-label':'Prioridade', value:N.prioridade, oninput:e=>{ N.prioridade = e.target.value; }}),
+      el('button',{class:'btn pri', id:'ck-novo-btn', onclick:async()=>{
+        if (!N.valor.trim()){ toast('Escreva o nome do cargo, da permissão, do setor ou o e-mail.'); return; }
+        if (await salvarRegra({tipo:N.tipo, valor:N.valor.trim(), papel:N.papel, prioridade:N.prioridade, ativo:true}, {obra:N.obra})){
+          CK.nova = {tipo:N.tipo, valor:'', papel:N.papel, obra:'', prioridade:'100'}; render(); } }}, 'Adicionar regra')),
+    el('p',{class:'small muted', style:'margin:0'}, 'Cargos do Cheki: DIRETORIA, ADMINISTRADORES, INTERNOS, EXTERNOS. Permissões: ex.: directorate:member, settings:manage. '+
+      'Grupos: DIRECTORATE, ADMIN, INTERNAL, EXTERNAL. Se mais de uma regra servir, vale a de menor prioridade; no empate, Diretoria > Compras > Gerente de obras > Obra. '+
+      'O papel Desenvolvedor não vem do Cheki.')));
+
+  // (2) obras ↔ empreendimentos do Cheki (a lista de sugestões vem de quem já entrou)
+  const ents = new Map();
+  for (const a of C.acessos) for (const o of (Array.isArray(a.obras_cheki) ? a.obras_cheki : [])) if (o && o.id) ents.set(String(o.id).toLowerCase(), o.name || '');
+  b.append(el('h5',{}, 'Obras: cada obra daqui e o empreendimento dela no Cheki'),
+    el('datalist',{id:'ck-ents'}, [...ents].map(([id, nome])=>el('option',{value:id}, nome))),
+    el('div',{class:'rolagem'}, el('table',{class:'lista adm', id:'ck-obras'},
+      el('thead',{}, el('tr',{}, ['Obra','Código do empreendimento no Cheki',''].map(t=>el('th',{}, t)))),
+      el('tbody',{}, todasObras().filter(o=>o.ativa!==false || C.obras.get(o.obra_id)).map(o=>{
+        const v = C.obras.get(o.obra_id) || '';
+        const i = campoTxt(v, t=>rpcCheki('obra_cheki', {p_obra_id:o.obra_id, p_enterprise_id:t}, t ? `${o.nome}: ligada ao Cheki.` : `${o.nome}: desligada do Cheki.`),
+          {k:'ck-ent-'+o.obra_id, ph:'Ex.: 0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'});
+        i.setAttribute('list', 'ck-ents');
+        return el('tr',{}, el('td',{}, el('b',{}, o.nome)), el('td',{}, i), el('td',{class:'small muted'}, v && ents.get(v) ? 'no Cheki: '+ents.get(v) : ''));
+      })))),
+    el('p',{class:'small muted', style:'margin:0'}, 'O código aparece na lista depois que alguém da obra entra pelo Cheki (com a conta de leitura ligada), ou no endereço do empreendimento no Cheki.'));
+
+  // (3) quem já tentou entrar
+  const nomeEquipe = id => { const r = Array.isArray(S.equipe) ? S.equipe.find(x=>x.user_id===id) : null; return r ? r.nome : ''; };
+  b.append(el('h5',{}, 'Quem já entrou pelo Cheki'),
+    el('div',{class:'rolagem'}, el('table',{class:'lista adm', id:'ck-pessoas'},
+      el('thead',{}, el('tr',{}, ['Pessoa','No Cheki','Resultado','Último login','Fixo',''].map(t=>el('th',{}, t)))),
+      el('tbody',{}, C.acessos.length ? C.acessos.map(a=>{
+        const l = a.user_id ? C.lig.get(a.user_id) : null, eu = S.me && a.user_id===S.me.id;
+        const cheki = [(a.cargos||[]).join(', '), a.setor, a.grupo].filter(Boolean).join(' · ');
+        const res = a.resultado==='liberado'
+          ? el('span',{}, el('span',{class:'chip st-aprovada'}, PAPEL_NOME[a.papel] || a.papel || 'Liberado'), a.obra_id ? ' '+nomeObra(a.obra_id) : '', el('span',{class:'small muted'}, ' '+(MOTIVO_CHEKI[a.motivo]||'')),
+              l && l.bloqueado ? el('span',{class:'chip st-pedido'}, ' Bloqueado') : null)
+          : el('span',{}, el('span',{class:'chip st-pedido'}, 'Não entrou'), el('span',{class:'small'}, ' '+(MOTIVO_CHEKI[a.motivo] || a.motivo || '')));
+        return el('tr',{},
+          el('td',{}, el('b',{}, nomeEquipe(a.user_id) || a.nome || '—'), el('div',{class:'small muted'}, a.email)),
+          el('td',{class:'small'}, cheki || '—'),
+          el('td',{}, res),
+          el('td',{class:'small'}, a.ultimo_em ? fmtDH(a.ultimo_em) : ''),
+          el('td',{}, l ? el('input',{type:'checkbox', checked:!!l.cheki_fixo, 'data-k':'ck-fx-'+a.email, title:'Fixo: o papel e a obra são os que você escolheu na Equipe; o Cheki só confirma quem é',
+            'aria-label':'Papel fixo', onchange:e=>rpcCheki('cheki_fixar', {p_user_id:a.user_id, p_fixo:e.target.checked}, e.target.checked ? 'Papel fixo.' : 'O papel volta a vir das regras (no próximo login).')}) : null),
+          el('td',{style:'text-align:right'}, l && !eu ? el('button',{class:'btn mini', onclick:async()=>{
+            const bloq = !l.bloqueado;
+            if (bloq && !(await perguntar({titulo:'Bloquear?', destaque:a.nome||a.email, texto:'A pessoa sai na hora (nem o login antigo entra) e para de receber avisos.', sim:'Bloquear', perigo:true}))) return;
+            rpcCheki('cheki_bloquear', {p_user_id:a.user_id, p_bloqueado:bloq}, bloq ? 'Bloqueado.' : 'Desbloqueado.'); }}, l.bloqueado ? 'Desbloquear' : 'Bloquear') : null));
+      }) : el('tr',{}, el('td',{colspan:'6', class:'muted small'}, 'Ninguém entrou pelo Cheki ainda.'))))));
+
+  // (4) ligar o login antigo (usuario@zr3.local) ao e-mail do Cheki: mesma conta, mesmo histórico e avisos
+  const L = CK.ligar;
+  const equipe = Array.isArray(S.equipe) ? S.equipe : [];
+  const ligados = equipe.filter(r=>C.lig.get(r.user_id) && C.lig.get(r.user_id).cheki_email);
+  const soltos = equipe.filter(r=>!(C.lig.get(r.user_id) && C.lig.get(r.user_id).cheki_email));
+  const opSoltos = {'':'Escolha a pessoa'}; for (const r of soltos) opSoltos[r.user_id] = r.nome + (r.usuario ? ' ('+r.usuario+')' : '');
+  b.append(el('div',{class:'adm-novo', id:'ck-ligar'},
+    el('b',{}, 'Ligar um login antigo ao Cheki'),
+    el('div',{class:'adm-campos'},
+      selOpcoes(opSoltos, L.user, e=>{ L.user = e.target.value; }, 'ck-lig-user', 'Pessoa da equipe'),
+      el('input',{class:'cell-in', type:'email', 'data-k':'ck-lig-email', placeholder:'E-mail dela no Cheki', 'aria-label':'E-mail no Cheki', autocapitalize:'none', spellcheck:'false',
+        value:L.email, oninput:e=>{ L.email = e.target.value; }}),
+      el('button',{class:'btn pri', id:'ck-lig-btn', onclick:async()=>{
+        if (!L.user || !L.email.trim()){ toast('Escolha a pessoa e escreva o e-mail dela no Cheki.'); return; }
+        if (await rpcCheki('cheki_ligar', {p_user_id:L.user, p_email:L.email.trim(), p_fixo:true}, 'Ligado. Ela já pode entrar com o e-mail e a senha do Cheki.')){ CK.ligar = {user:'', email:''}; render(); } }}, 'Ligar')),
+    el('p',{class:'small muted', style:'margin:0'}, 'A pessoa continua sendo a mesma conta (histórico, avisos no celular, nome) e fica com o papel que já tem (fixo). '+
+      'Depois de ligada, o acesso dela vence à meia-noite também pelo login antigo: ela passa a entrar pelo Cheki.'),
+    ligados.length ? el('ul',{class:'small', style:'margin:0'}, ligados.map(r=>el('li',{},
+      `${r.nome}: ${C.lig.get(r.user_id).cheki_email} `,
+      el('a',{class:'link', href:'#', onclick:async e=>{ e.preventDefault(); if (await perguntar({titulo:'Desligar do Cheki?', destaque:r.nome, texto:'Ela volta a entrar só pelo login antigo.', sim:'Desligar'}))
+        rpcCheki('cheki_ligar', {p_user_id:r.user_id, p_email:'', p_fixo:false}, `${r.nome}: desligada do Cheki.`); }}, 'desligar')))) : null));
+  return b;
 }
 
 /* ---------- DETALHE ---------- */
@@ -3402,7 +3621,8 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.obras=undefined; S.equipe=undefined; S.equipeAberta=false; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; S.push=undefined; S.pushAjuda=false; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.obras=undefined; S.equipe=undefined; S.cheki=undefined; S.equipeAberta=false; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; S.push=undefined; S.pushAjuda=false; pararDeOuvir(); render(); return; }
+  ENTRAR.erro = '';
   const mudou = !S.me || S.me.id!==u.id;
   if (mudou){ S.papel = undefined; S.papelNome = ''; S.cargo = ''; S.obraId = null; S.filtroMexido = false; S.push = undefined; S.pushAjuda = false; }
   const nome = S.papelNome || (u.user_metadata && u.user_metadata.nome) || '';
