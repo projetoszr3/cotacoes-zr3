@@ -436,3 +436,7 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .anx-cel-f{display:grid;gap:4px}
 @media (max-width:700px){ .anx-cel.so-celular{display:grid} }
 .mais-cel-bot .btn.mais-forn{font-size:12px;padding:3px 8px}
+/* avisos (🔔) */
+.btn.avisos-on{border-color:var(--good);color:var(--good);background:var(--good-soft)}
+.avisos-ajuda{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.avisos-ajuda span{flex:1 1 260px}
