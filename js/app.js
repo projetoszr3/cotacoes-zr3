@@ -1193,7 +1193,7 @@ function folhaMapa(id,d,M,edit){
       el('div',{class:'legenda'}, el('span',{}, el('i',{style:'background:var(--good-soft);border:1px solid var(--good)'}), 'menor preço do item'),
         el('span',{}, el('i',{style:'box-shadow:inset 3px 0 0 var(--good);border:1px solid var(--line)'}), 'comprar deste (✓)'),
         podeEscolher ? el('span',{}, 'Clique num preço para mudar a escolha') : null)),
-    el('div',{class:'rolagem'+(edit?'':' so-largo')}, maisForn ? comBotaoNovaColuna(id, forns, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)) : el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
+    ...rolagemComTopo('rolagem'+(edit?'':' so-largo'), maisForn ? comBotaoNovaColuna(id, forns, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)) : el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
     edit ? null : mapaCartoes(id,d,M,podeEscolher),
     maisForn ? maisFornCelular(id, d, M) : null,
     edit ? null : anexosCelular(id, d, M),
@@ -1384,6 +1384,37 @@ const botaoNovaColuna = (id, forns, txt) => el('button',{class:'btn mini mais-fo
 /* tabela do mapa com o "+" de fornecedor novo do lado direito, no alto */
 function comBotaoNovaColuna(id, forns, tabela){
   return el('div',{class:'mapa-mais'}, tabela, botaoNovaColuna(id, forns));
+}
+/* mapa largo: barra de rolagem também em cima, presa logo abaixo do topo da página
+   (a de baixo fica longe quando a lista é comprida). As duas andam juntas, e a
+   posição fica guardada quando a tela se redesenha (escolher um preço, salvar…). */
+let rolMapa = { hash: '', x: 0 };
+function rolagemComTopo(cls, conteudo){
+  const larg = el('div',{class:'rolagem-topo-larg'});
+  const topo = el('div',{class:'rolagem-topo'+(cls.includes('so-largo') ? ' so-largo' : ''), 'aria-hidden':'true'}, larg);
+  const baixo = el('div',{class:cls}, conteudo);
+  const segue = (de, para) => () => {
+    if (para.scrollLeft !== de.scrollLeft) para.scrollLeft = de.scrollLeft;
+    rolMapa = { hash: location.hash, x: de.scrollLeft };
+  };
+  topo.addEventListener('scroll', segue(topo, baixo), { passive: true });
+  baixo.addEventListener('scroll', segue(baixo, topo), { passive: true });
+  let primeira = true;
+  const medir = () => {
+    if (!baixo.isConnected) return;
+    const cab = document.querySelector('.top');
+    document.documentElement.style.setProperty('--alt-top', (cab ? cab.offsetHeight : 0) + 'px');
+    larg.style.width = baixo.scrollWidth + 'px';
+    topo.hidden = baixo.scrollWidth <= baixo.clientWidth + 1;
+    if (primeira) {
+      primeira = false;
+      if (rolMapa.hash === location.hash && rolMapa.x) baixo.scrollLeft = rolMapa.x;
+    }
+    topo.scrollLeft = baixo.scrollLeft;
+  };
+  if (window.ResizeObserver) { const ro = new ResizeObserver(medir); ro.observe(baixo); ro.observe(conteudo); }
+  requestAnimationFrame(medir);
+  return [topo, baixo];
 }
 /* celular: os mesmos dois "+", numa linha embaixo dos cartões */
 function maisFornCelular(id, d, M){
