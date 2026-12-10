@@ -602,20 +602,82 @@ async function confirmarOrc(nome){
   await lerOrcamentos();
 }
 
+/* ---------- NOVA COTAÇÃO: 1) obra  2) PDF do mapa do UAU  (ou, sem PDF, preencher na mão) ----------
+   Estado só desta tela, fora do S. fase: 'escolher' | 'lendo' (lendo ou gravando) | 'aviso' (obra diferente) | 'erro' */
+const NOVA = {obra:null, fase:'escolher', msg:'', arq:'', pend:null, manual:false, campos:{}};
+const nomeObra = oid => { const o = listaOrcs().find(x=>x.obra_id===oid); return o ? o.nome : ''; };
+function novaReset(){ NOVA.fase='escolher'; NOVA.msg=''; NOVA.arq=''; NOVA.pend=null; }
 function formNova(){
-  return el('form',{class:'painel', onsubmit:criar},
-    el('h3',{},'Nova cotação'),
+  const orcs = listaOrcs(), carregando = S.orcs===undefined, precisaObra = orcs.length > 0;
+  if (NOVA.obra && !orcs.some(o=>o.obra_id===NOVA.obra)) NOVA.obra = null;
+  const ocupado = NOVA.fase==='lendo';
+  const podePdf = !carregando && (!precisaObra || !!NOVA.obra) && !ocupado;
+  const porQueNao = () => carregando ? 'Espere carregar as obras.' : ocupado ? 'Espere terminar de ler o mapa.' : 'Escolha a obra primeiro.';
+  const inp = el('input',{type:'file', accept:'application/pdf,.pdf', hidden:true, onchange:e=>{ const fl=e.target.files[0]; e.target.value=''; if(fl) novaPorPdf(fl, fl.name); }});
+  const escolherPdf = () => inp.click();
+  const drive = linkDrive();
+
+  const passo1 = el('div',{class:'passo'},
+    el('div',{class:'passo-tit'}, el('span',{class:'n'},'1'), 'Escolha a obra'),
+    carregando ? el('p',{class:'muted small'},'Carregando as obras…')
+    : precisaObra ? el('div',{class:'obras', role:'group', 'aria-label':'Obra'}, orcs.map(o=>el('button',{type:'button', class:'obra-op', 'aria-pressed':String(NOVA.obra===o.obra_id), title:o.nome_planilha||o.nome,
+        onclick:()=>{ NOVA.obra = o.obra_id; if (!ocupado) novaReset(); render(); }}, o.nome)))
+    : el('p',{class:'muted small'},'Nenhuma obra com orçamento importado. Pode ir direto para o PDF.'));
+
+  const passo2 = el('div',{class:'passo'+(podePdf?'':' bloq')},
+    el('div',{class:'passo-tit'}, el('span',{class:'n'},'2'), 'Escolha o PDF do mapa de cotação do UAU'),
+    el('div',{class:'solta-pdf'}, inp,
+      el('button',{type:'button', class:'btn pri', disabled:!podePdf, onclick:escolherPdf}, 'Escolher o PDF'),
+      el('span',{class:'muted'}, 'ou arraste o PDF para cá'),
+      !podePdf && !ocupado ? el('span',{class:'small muted'}, '· '+porQueNao()) : null),
+    el('p',{class:'small muted', style:'margin:0'},
+      drive ? [el('a',{class:'link', href:drive, target:'_blank', rel:'noopener'},'Abrir o Drive de compras'), ' · '] : null,
+      'Se o Drive estiver no computador, a pasta aparece como disco G:.'),
+    el('p',{class:'small muted', style:'margin:0'}, 'Nº, data, comprador, material, empresa, obra e itens vêm do mapa. Não precisa digitar.'));
+
+  let estado = null;
+  if (NOVA.fase==='lendo') estado = el('div',{class:'nova-estado', role:'status'}, el('span',{class:'gira', 'aria-hidden':'true'}), NOVA.msg || 'Lendo o mapa…', NOVA.arq ? el('span',{class:'small'}, NOVA.arq) : null);
+  else if (NOVA.fase==='erro') estado = el('div',{class:'aviso', role:'alert'}, NOVA.msg);
+  else if (NOVA.fase==='aviso' && NOVA.pend){
+    const p = NOVA.pend, x = p.nomePdf, y = nomeObra(NOVA.obra);
+    estado = el('div',{class:'aviso nova-aviso', role:'alert'},
+      el('b',{}, `Este mapa é da obra ${x}, e você escolheu ${y}.`),
+      el('span',{class:'small'}, `No PDF: ${[p.m.obra, p.m.empresa].filter(Boolean).join(' · ') || 'sem obra'} · cotação nº ${p.m.numero} · ${p.m.itens.length} itens. A cotação fica com a obra do mapa.`),
+      el('div',{class:'barra'},
+        el('button',{type:'button', class:'btn pri', onclick:()=>gravarDeMapa(p.m, p.nome, y)}, `Criar mesmo assim (obra ${x})`),
+        el('button',{type:'button', class:'btn', onclick:()=>{ escolherPdf(); novaReset(); render(); }}, 'Escolher outro PDF')));
+  }
+
+  const sec = el('section',{class:'painel nova', 'aria-label':'Nova cotação'},
+    el('h3',{},'Nova cotação'), passo1, passo2, estado,
+    el('div',{}, el('button',{type:'button', class:'link small', 'aria-expanded':String(NOVA.manual), onclick:()=>{ NOVA.manual=!NOVA.manual; render(); }},
+      NOVA.manual ? 'Fechar o preenchimento na mão' : 'Sem PDF? Preencher na mão')),
+    NOVA.manual ? formManual() : null);
+  // arrastar o PDF para qualquer parte do quadro
+  const temArq = e => e.dataTransfer && [...(e.dataTransfer.types||[])].includes('Files');
+  sec.addEventListener('dragover', e=>{ if (!temArq(e)) return; e.preventDefault(); sec.classList.add('solta'); });
+  sec.addEventListener('dragleave', e=>{ if (!sec.contains(e.relatedTarget)) sec.classList.remove('solta'); });
+  sec.addEventListener('drop', e=>{ if (!temArq(e)) return; e.preventDefault(); sec.classList.remove('solta');
+    const fl = e.dataTransfer.files[0];
+    if (!fl){ toast('Solte o PDF do mapa de cotação.'); return; }
+    if (!podePdf){ toast(porQueNao()); return; }
+    novaPorPdf(fl, fl.name); });
+  return sec;
+}
+/* Formulário de digitar (sem PDF). Os valores ficam em NOVA.campos para não sumirem quando a tela redesenha. */
+function formManual(){
+  const cv = (id, def, extra) => Object.assign({id, value: id in NOVA.campos ? NOVA.campos[id] : def, oninput:e=>{ NOVA.campos[id]=e.target.value; }}, extra);
+  return el('form',{class:'nova-manual', onsubmit:criar},
     el('div',{class:'form'},
-      el('label',{},'Nº da cotação', el('input',{id:'n-numero', inputmode:'numeric', value:String(proxNumero()), required:true})),
-      el('label',{},'Data', el('input',{id:'n-data', type:'date', value:hoje(), required:true})),
-      el('label',{},'Comprador(a)', el('input',{id:'n-comprador', placeholder:'Quem fez a cotação', value:(S.me&&S.me.nome)||''})),
-      el('label',{class:'largo'},'Material / assunto', el('input',{id:'n-assunto', placeholder:'Ex.: Hidrante - PPR vermelho', required:true})),
-      el('label',{},'Empresa', el('input',{id:'n-empresa', placeholder:'Ex.: SPE do empreendimento'})),
-      el('label',{},'Obra', el('input',{id:'n-obra', placeholder:'Ex.: Studio G8 - Obra (material)'})),
+      el('label',{},'Nº da cotação', el('input', cv('n-numero', String(proxNumero()), {inputmode:'numeric', required:true}))),
+      el('label',{},'Data', el('input', cv('n-data', hoje(), {type:'date', required:true}))),
+      el('label',{},'Comprador(a)', el('input', cv('n-comprador', (S.me&&S.me.nome)||'', {placeholder:'Quem fez a cotação'}))),
+      el('label',{class:'largo'},'Material / assunto', el('input', cv('n-assunto', '', {placeholder:'Ex.: Hidrante - PPR vermelho', required:true}))),
+      el('label',{},'Empresa', el('input', cv('n-empresa', '', {placeholder:'Ex.: SPE do empreendimento'}))),
+      el('label',{},'Obra', el('input', cv('n-obra', '', {placeholder:'Ex.: Studio G8 - Obra (material)'}))),
     ),
-    el('div',{class:'barra', style:'margin-top:12px'}, el('span',{class:'muted small'},'Começa com 3 fornecedores em branco. Dá para colar os itens do Excel ou do UAU depois.'), el('span',{class:'esp'}),
-      (()=>{ const inp = el('input',{type:'file', accept:'application/pdf,.pdf', hidden:true, onchange:e=>{ const fl=e.target.files[0]; e.target.value=''; if(fl) criarDeMapa(fl); }});
-        return [inp, el('button',{class:'btn', type:'button', title:'O "Mapa de Cotação" do UAU em PDF: cria a cotação com nº, data, obra e todos os itens', onclick:()=>inp.click()}, 'Criar pelo PDF do mapa do UAU')]; })(), el('button',{class:'btn pri', type:'submit'},'Criar e lançar preços')));
+    el('div',{class:'barra'}, el('span',{class:'muted small'},'Começa com 3 fornecedores em branco. Dá para colar os itens do Excel ou do UAU depois.'), el('span',{class:'esp'}),
+      el('button',{class:'btn pri', type:'submit'},'Criar e lançar preços')));
 }
 async function criar(e){
   e.preventDefault();
@@ -632,7 +694,7 @@ async function criar(e){
     criadoPor:quem().por, criadoEm:agora, atualizadoEm:agora, historico:[Object.assign({em:agora, texto:'Criou a cotação'}, quem())] };
   const {error} = await sb.from('cotacoes').insert({id, doc});
   if (error){ toast(msgErro(error)); return; }
-  S.docs.set(id, doc);
+  S.docs.set(id, doc); NOVA.campos={}; NOVA.manual=false; novaReset();
   S.novaAberta=false; location.hash='cot-'+id; S.editando=true; agendar();
 }
 
@@ -1434,27 +1496,54 @@ function assuntoDosItens(itens){
   const top = [...cont.entries()].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([w])=>w[0].toUpperCase()+w.slice(1));
   return top.length ? top.join(', ') + (cont.size>3 ? ' e outros' : '') : 'Importada do UAU';
 }
-async function criarDeMapa(file){
+/* Entrada única para criar pelo mapa: recebe o PDF como File (seletor ou arrastar) ou Blob + nome
+   (no futuro, o arquivo baixado pelo botão "Buscar no Drive"). Lê, confere e cria. */
+async function novaPorPdf(blob, nome){
+  if (NOVA.fase==='lendo') return;
+  nome = nome || blob.name || 'mapa.pdf';
+  const falha = msg => { NOVA.fase='erro'; NOVA.msg=msg; NOVA.pend=null; render(); };
+  if (!/pdf/i.test(blob.type||'') && !/\.pdf$/i.test(nome)) return falha(`"${nome}" não é PDF. Escolha o PDF do mapa de cotação do UAU.`);
+  NOVA.fase='lendo'; NOVA.msg='Lendo o mapa…'; NOVA.arq=nome; NOVA.pend=null; render();
+  let m;
+  try { m = montarMapaUAU(await textoPaginas(await abrirPdf(await blob.arrayBuffer()))); }
+  catch(e){ return falha(`Não foi possível abrir "${nome}": ${e.message||e}. Nada foi criado.`); }
+  if (!m || !m.numero) return falha(`"${nome}" não é um mapa de cotação do UAU: não achei o nº da cotação e os itens. Use o PDF "Mapa de Cotação" impresso pelo UAU. Nada foi criado.`);
+  if (abrirSeJaExiste(m.numero)) return;
+  // a obra do mapa tem de bater com a escolhida (mesma regra da coluna do orçamento)
+  const oidPdf = obraDaCotacao({obra:m.obra, empresa:m.empresa});
+  if (NOVA.obra && oidPdf!==NOVA.obra){
+    NOVA.fase='aviso'; NOVA.pend={m, nome, oidPdf, nomePdf: nomeObra(oidPdf) || m.obra || m.empresa || 'sem nome'}; render(); return;
+  }
+  await gravarDeMapa(m, nome);
+}
+function abrirSeJaExiste(numero){
+  const ja = [...S.docs.entries()].find(([,d])=>Number(d.numero)===numero);
+  if (!ja) return false;
+  novaReset(); S.novaAberta=false; toast(`A cotação nº ${numero} já existe. Abri ela.`);
+  if (location.hash==='#cot-'+ja[0]) render(); else location.hash='cot-'+ja[0];
+  return true;
+}
+/* Grava a cotação com os dados do mapa (sempre a obra do PDF). outraObra = nome da obra escolhida, quando era diferente. */
+async function gravarDeMapa(m, nome, outraObra){
+  if (abrirSeJaExiste(m.numero)) return;
+  NOVA.fase='lendo'; NOVA.msg='Criando a cotação…'; render();
   try {
-    toast('Lendo o mapa do UAU…');
-    const pdf = await abrirPdf(await file.arrayBuffer());
-    const m = montarMapaUAU(await textoPaginas(pdf));
-    if (!m){ toast('Não achei itens de "Mapa de Cotação" do UAU neste PDF.'); return; }
-    const ja = m.numero && [...S.docs.entries()].find(([,d])=>Number(d.numero)===m.numero);
-    if (ja){ toast(`A cotação nº ${m.numero} já existe. Abri ela.`); S.novaAberta=false; location.hash='cot-'+ja[0]; return; }
     const id = novoId('c'), agora = new Date().toISOString();
     const forn = {}, precos = {}, itens = {};
     for (let i=1;i<=3;i++){ const fid=novoId('f')+i; forn[fid]={ordem:i, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}; precos[fid]={}; }
     m.itens.forEach((it,k)=>{ itens[novoId('i')+k] = Object.assign({ordem:k+1}, it); });
-    const doc = { numero: m.numero || proxNumero(), data: m.data || hoje(), comprador: m.comprador || ((S.me&&S.me.nome)||''), assunto: assuntoDosItens(m.itens),
+    const log = `Criou pelo mapa do UAU (${nome}, ${m.itens.length} itens)` + (outraObra ? ` — a obra escolhida era ${outraObra}; ficou a do mapa` : '');
+    const doc = { numero: m.numero, data: m.data || hoje(), comprador: m.comprador || ((S.me&&S.me.nome)||''), assunto: assuntoDosItens(m.itens),
       empresa: m.empresa, obra: m.obra, observacoes:'', status:'cotando', itens, fornecedores:forn, precos, escolha:{}, aprovacoes:{}, anexos:{},
-      criadoPor:quem().por, criadoEm:agora, atualizadoEm:agora, historico:[Object.assign({em:agora, texto:`Criou pelo mapa do UAU (${file.name}, ${m.itens.length} itens)`}, quem())] };
+      criadoPor:quem().por, criadoEm:agora, atualizadoEm:agora, historico:[Object.assign({em:agora, texto:log}, quem())] };
     const {error} = await sb.from('cotacoes').insert({id, doc});
-    if (error){ toast(msgErro(error)); return; }
-    S.docs.set(id, doc); S.novaAberta=false; location.hash='cot-'+id;
+    if (error){ NOVA.fase='erro'; NOVA.msg=msgErro(error); render(); return; }
+    S.docs.set(id, doc); novaReset(); S.novaAberta=false; location.hash='cot-'+id;
     toast(`Cotação nº ${doc.numero} criada com ${m.itens.length} itens. Anexe o PDF de cada fornecedor e clique em "Ler preços".`);
-  } catch(e){ toast('Não foi possível ler o PDF: '+(e.message||e)); }
+  } catch(e){ NOVA.fase='erro'; NOVA.msg='Não foi possível criar: '+(e.message||e); render(); }
 }
+/* nome antigo, mantido para quem já chama */
+function criarDeMapa(file){ return novaPorPdf(file, file.name); }
 
 /* Linhas de produto do orçamento do fornecedor: termina com quantidade, preço unitário e total (com ou sem R$). */
 const RX_NUM_BR = /^(?:R\$)?(\d{1,3}(?:\.\d{3})+|\d+),(\d{1,6})$/;
