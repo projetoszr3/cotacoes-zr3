@@ -11,7 +11,13 @@
 --                  confirmar chegada e cuidar da equipe e das obras no site)
 --   gerente_obras  vê tudo e confirma a chegada do material em qualquer obra
 --   obra           confirma a chegada do material; com obra_id, só vê e só
---                  confirma a obra dele; sem obra_id, todas as obras
+--                  confirma a obra dele; sem obra_id, todas as obras.
+--                  Também pede orçamento prévio (só da obra dele; sem obra_id, de qualquer obra)
+--
+-- Orçamento prévio (etapa 0, antes das 8): status previo (Compras cotando), previo_ok
+-- (preços prontos, esperando a data de comprar) e previo_cancelado. Sem aprovação e sem OC.
+-- "Comprar agora" leva a mesma cotação para cotando (etapa 1): os preços do prévio viram
+-- a revisão anterior de cada fornecedor ("antes x" no mapa).
 -- Login sem linha nesta tabela: só olha, não muda nada.
 --
 -- Esta tabela só muda pelo SQL Editor ou, no site, pela tela "Equipe e obras" (só dev).
@@ -165,8 +171,14 @@ drop policy if exists "escritorio cria cotacoes"    on public.cotacoes;
 
 create policy "le cotacoes conforme a obra" on public.cotacoes for select to authenticated
   using (public.pode_ver_cotacao(doc));
+-- Compras, diretoria e dev criam cotação (etapa 1) ou orçamento prévio (etapa 0).
+-- A obra só cria orçamento prévio, e só da obra dela (sem obra_id: de qualquer obra).
 create policy "escritorio cria cotacoes" on public.cotacoes for insert to authenticated
-  with check (public.meu_papel() in ('compras', 'diretoria', 'dev') and coalesce(doc ->> 'status', 'cotando') = 'cotando');
+  with check (
+    (public.meu_papel() in ('compras', 'diretoria', 'dev') and coalesce(doc ->> 'status', 'cotando') in ('cotando', 'previo'))
+    or (public.meu_papel() = 'obra' and doc ->> 'status' = 'previo'
+        and nullif(doc ->> 'obraId', '') is not null
+        and (public.minha_obra() is null or doc ->> 'obraId' = public.minha_obra())));
 create policy "escritorio apaga cotacoes" on public.cotacoes for delete to authenticated
   using (public.meu_papel() in ('compras', 'diretoria', 'dev'));
 -- sem regra de UPDATE: ninguém grava direto; só pelas funções abaixo
@@ -217,7 +229,12 @@ begin
       end if;
       raise exception 'Só a obra confirma a chegada do material, depois do pedido feito.';
     end if;
-    if st <> 'cotando' then
+    -- dados do orçamento prévio (comprar em…): só enquanto é prévio
+    if k = 'previo' and st not in ('previo', 'previo_ok') then
+      raise exception 'Os dados do orçamento prévio só mudam enquanto ele é prévio.';
+    end if;
+    -- orçamento prévio (previo, previo_ok): preço e item mudam como na montagem
+    if st not in ('cotando', 'previo', 'previo_ok') then
       if k in ('precos', 'escolha') then
         raise exception 'A cotação já saiu da montagem: preço e escolha não mudam mais. Para mudar, reabra a cotação.';
       end if;
@@ -274,6 +291,12 @@ declare
   motivo text;
   patch  jsonb;
   hist   jsonb;
+  fk     text;     -- orçamento prévio → cotação: fornecedor da vez
+  fv     jsonb;
+  antes  jsonb;
+  nrev   integer;
+  fpat   jsonb := '{}'::jsonb;
+  ppat   jsonb := '{}'::jsonb;
 begin
   if pap is null then
     raise exception 'Seu login ainda não tem acesso liberado. Peça para o Pedro liberar.';
@@ -301,9 +324,18 @@ begin
     when atual = 'oc_aprovada'  and p_para = 'oc'           then pap in ('compras', 'diretoria', 'dev')
     when atual = 'oc_aprovada'  and p_para = 'pedido'       then pap in ('compras', 'diretoria', 'dev')
     when atual = 'pedido'       and p_para = 'oc_aprovada'  then pap in ('compras', 'diretoria', 'dev') and coalesce(d -> 'entregas', '{}'::jsonb) = '{}'::jsonb
+    -- orçamento prévio (etapa 0): só Compras, diretoria e dev; a obra que pediu só olha
+    when atual = 'previo'       and p_para = 'previo_ok'    then pap in ('compras', 'diretoria', 'dev')
+    when atual = 'previo_ok'    and p_para = 'previo'       then pap in ('compras', 'diretoria', 'dev')
+    when atual in ('previo', 'previo_ok') and p_para = 'previo_cancelado' then pap in ('compras', 'diretoria', 'dev')
+    when atual = 'previo_cancelado' and p_para = 'previo'   then pap in ('compras', 'diretoria', 'dev')
+    when atual in ('previo', 'previo_ok') and p_para = 'cotando' then pap in ('compras', 'diretoria', 'dev')   -- "Comprar agora"
     else false end;
   if not coalesce(ok, false) then
     raise exception 'O seu acesso não deixa levar esta cotação de "%" para "%".', atual, p_para;
+  end if;
+  if p_para = 'previo_cancelado' and motivo is null then
+    raise exception 'Escreva o motivo do cancelamento.';
   end if;
   if pap = 'diretoria' and atual in ('aprovacao', 'oc_aprovacao') and p_para in ('cotando', 'oc') and motivo is null then
     raise exception 'Escreva o motivo da devolução.';
@@ -337,6 +369,34 @@ begin
   if atual in ('aprovacao', 'oc_aprovacao') and p_para in ('cotando', 'oc')
      and (pap = 'diretoria' or (pap = 'dev' and motivo is not null)) then
     patch := patch || jsonb_build_object('devolucao', quem || jsonb_build_object('etapa', atual, 'motivo', left(motivo, 1000)));
+  end if;
+
+  -- orçamento prévio: cancelar (com motivo) e reabrir
+  if p_para = 'previo_cancelado' then
+    patch := patch || jsonb_build_object('previo', jsonb_build_object('cancelamento', quem || jsonb_build_object('motivo', left(motivo, 1000))));
+  elsif atual = 'previo_cancelado' and p_para = 'previo' then
+    patch := patch || jsonb_build_object('previo', jsonb_build_object('cancelamento', null));
+  end if;
+  -- "Comprar agora": a mesma cotação vai para a etapa 1. Os preços do prévio viram a revisão
+  -- anterior de cada fornecedor (f.rev / f.revisoes, como o "Recarregar orçamento do fornecedor")
+  -- e os campos ficam vazios para a cotação de verdade; o mapa mostra "antes x".
+  if atual in ('previo', 'previo_ok') and p_para = 'cotando' then
+    for fk, fv in select key, value from jsonb_each(coalesce(d -> 'fornecedores', '{}'::jsonb)) where jsonb_typeof(value) = 'object' loop
+      select jsonb_object_agg(p.key, p.value) into antes
+        from jsonb_each(case when jsonb_typeof(d -> 'precos' -> fk) = 'object' then d -> 'precos' -> fk else '{}'::jsonb end) p
+       where jsonb_typeof(p.value) = 'number' and jsonb_typeof(d -> 'itens' -> p.key) = 'object';
+      continue when antes is null;
+      nrev := case when coalesce(fv ->> 'rev', '') ~ '^\d{1,6}$' then (fv ->> 'rev')::integer else 0 end + 1;
+      fpat := fpat || jsonb_build_object(fk, jsonb_build_object('rev', nrev, 'revisoes',
+                (case when jsonb_typeof(fv -> 'revisoes') = 'array' then fv -> 'revisoes' else '[]'::jsonb end)
+                || jsonb_build_array(jsonb_build_object('n', nrev, 'em', now(), 'porNome', quem ->> 'porNome',
+                                                        'arquivo', 'Orçamento prévio', 'previo', true, 'antes', antes))));
+      ppat := ppat || jsonb_build_object(fk, (select jsonb_object_agg(x, 'null'::jsonb) from jsonb_object_keys(antes) x));
+    end loop;
+    patch := patch || jsonb_build_object('fornecedores', fpat, 'precos', ppat,
+               'escolha', coalesce((select jsonb_object_agg(e, 'null'::jsonb) from jsonb_object_keys(
+                            case when jsonb_typeof(d -> 'escolha') = 'object' then d -> 'escolha' else '{}'::jsonb end) e), '{}'::jsonb),
+               'previo', jsonb_build_object('convertidoEm', now(), 'convertidoPorNome', quem ->> 'porNome'));
   end if;
 
   hist := coalesce(d -> 'historico', '[]'::jsonb)
