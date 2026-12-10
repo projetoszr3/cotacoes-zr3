@@ -1,0 +1,347 @@
+-- =====================================================================
+-- Cotações ZR3 — equipe (quem é quem) e as 8 etapas da compra
+-- Rode no Supabase > SQL Editor LOGO DEPOIS do schema.sql.
+-- Pode rodar de novo sem problema: não apaga ninguém da equipe nem cotação.
+--
+-- Papéis:
+--   compras        monta a cotação, faz a ordem de compra (OC) e o pedido
+--   diretoria      a única que aprova a cotação (etapa 2) e a OC (etapa 5)
+--   gerente_obras  vê tudo e confirma a chegada do material em qualquer obra
+--   obra           confirma a chegada do material; com obra_id, só vê e só
+--                  confirma a obra dele; sem obra_id, todas as obras
+-- Login sem linha nesta tabela: só olha, não muda nada.
+--
+-- Esta tabela só muda pelo SQL Editor (o site só lê a linha da própria pessoa).
+-- Como dar o papel a um login: veja o README.md, parte "Equipe e papéis".
+-- =====================================================================
+
+-- 1) Quem é quem ------------------------------------------------------------
+create table if not exists public.equipe (
+  user_id   uuid primary key references auth.users(id) on delete cascade,
+  usuario   text unique,                 -- o que a pessoa digita no login (ex.: maria)
+  nome      text not null,               -- aparece na tela, nas aprovações e no histórico
+  cargo     text,                        -- texto livre (ex.: Engenheiro); aparece junto do nome
+  papel     text not null check (papel in ('compras','diretoria','gerente_obras','obra')),
+  obra_id   text,                        -- só p/ papel obra: id da obra (o mesmo de public.orcamentos.obra_id); vazio = todas
+  criado_em timestamptz not null default now()
+);
+alter table public.equipe add column if not exists usuario text;
+alter table public.equipe add column if not exists cargo text;
+alter table public.equipe add column if not exists obra_id text;
+
+alter table public.equipe enable row level security;
+grant usage on schema public to authenticated;
+grant select on public.equipe to authenticated;
+revoke insert, update, delete, truncate on public.equipe from authenticated;
+revoke all on public.equipe from anon;
+drop policy if exists "cada um le a propria linha" on public.equipe;
+create policy "cada um le a propria linha" on public.equipe for select to authenticated using (user_id = auth.uid());
+
+-- 2) Funções de apoio (rodam com permissão do dono, mas só olham o próprio login) --
+create or replace function public.meu_papel()
+returns text language sql stable security definer set search_path = public as $$
+  select papel from public.equipe where user_id = auth.uid()
+$$;
+
+create or replace function public.minha_obra()
+returns text language sql stable security definer set search_path = public as $$
+  select nullif(btrim(obra_id), '') from public.equipe where user_id = auth.uid() and papel = 'obra'
+$$;
+
+-- nome + cargo, para o histórico (há pessoas com o mesmo primeiro nome)
+create or replace function public.meu_nome()
+returns text language sql stable security definer set search_path = public, auth as $$
+  select coalesce(
+           nullif(btrim(e.nome), '') || coalesce(' (' || nullif(btrim(e.cargo), '') || ')', ''),
+           nullif(btrim(u.raw_user_meta_data ->> 'nome'), ''),
+           split_part(u.email, '@', 1))
+    from auth.users u left join public.equipe e on e.user_id = u.id
+   where u.id = auth.uid()
+$$;
+
+-- palavras de um nome de obra, como o site faz (sem acento, sem palavras comuns)
+create or replace function public.palavras_obra(s text)
+returns text[] language sql immutable set search_path = public as $$
+  with w as (
+    select x from regexp_split_to_table(
+             translate(lower(coalesce(s, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc'),
+             '[^a-z0-9]+') x
+     where x <> ''
+    union
+    select m[1] from regexp_split_to_table(
+             translate(lower(coalesce(s, '')), 'áàâãäéèêëíìîïóòôõöúùûüç', 'aaaaaeeeeiiiiooooouuuuc'),
+             '[^a-z0-9]+') y,
+           regexp_matches(y, '(\d+)', 'g') m
+     where y ~ '[a-z]' and y ~ '\d'
+  )
+  select coalesce(array_agg(distinct x), '{}') from w
+   where x not in ('de','da','do','das','dos','para','com','em','e','a','o','x','c','p','ou','na','no','tipo','ref',
+                   'residencial','obra','material','materiais','studio','edificio','scp','ltda','me','zr3',
+                   'empreendimentos','administradora','bens','comercial','marketing','r0','r1','r2','r3')
+$$;
+
+-- obra da cotação: a gravada pelo site no envio para aprovação ou, em cotação antiga,
+-- a obra do orçamento com mais palavras em comum com "obra" e "empresa" do mapa
+create or replace function public.cotacao_obra(d jsonb)
+returns text language plpgsql stable security definer set search_path = public as $$
+declare
+  r text := nullif(d ->> 'obraId', '');
+begin
+  if r is not null then return r; end if;
+  select o.obra_id into r
+    from public.orcamentos o,
+         lateral (select count(*) n
+                    from unnest(public.palavras_obra(concat_ws(' ', o.nome, o.nome_planilha))) p
+                   where p = any (public.palavras_obra(concat_ws(' ', d ->> 'obra', d ->> 'empresa')))) c
+   where c.n > 0
+   order by c.n desc, o.nome
+   limit 1;
+  return r;
+exception when undefined_table then
+  return null;   -- orcamento.sql ainda não rodou
+end $$;
+
+-- quem vê a cotação: todo mundo com login, menos o papel obra preso a outra obra
+create or replace function public.pode_ver_cotacao(d jsonb)
+returns boolean language plpgsql stable security definer set search_path = public as $$
+declare
+  pap text := public.meu_papel();
+  ob  text;
+begin
+  if pap is distinct from 'obra' then return true; end if;
+  ob := public.minha_obra();
+  if ob is null then return true; end if;
+  return public.cotacao_obra(d) is not distinct from ob;
+end $$;
+
+-- quem confirma chegada nesta cotação
+create or replace function public.pode_confirmar(d jsonb)
+returns boolean language plpgsql stable security definer set search_path = public as $$
+declare
+  pap text := public.meu_papel();
+begin
+  if pap = 'gerente_obras' then return true; end if;
+  if pap = 'obra' then return public.pode_ver_cotacao(d); end if;
+  return false;
+end $$;
+
+-- 3) Regras da tabela cotacoes (trocam as antigas, em que todo login podia tudo) --------
+-- Antes, qualquer login gravava direto na tabela. Agora toda alteração passa por
+-- cotacao_patch ou cotacao_etapa, que conferem o papel de quem grava.
+drop policy if exists "equipe le cotacoes"     on public.cotacoes;
+drop policy if exists "equipe cria cotacoes"   on public.cotacoes;
+drop policy if exists "equipe altera cotacoes" on public.cotacoes;
+drop policy if exists "equipe apaga cotacoes"  on public.cotacoes;
+drop policy if exists "le cotacoes conforme a obra" on public.cotacoes;
+drop policy if exists "compras cria cotacoes"       on public.cotacoes;
+drop policy if exists "escritorio apaga cotacoes"   on public.cotacoes;
+
+create policy "le cotacoes conforme a obra" on public.cotacoes for select to authenticated
+  using (public.pode_ver_cotacao(doc));
+create policy "compras cria cotacoes" on public.cotacoes for insert to authenticated
+  with check (public.meu_papel() = 'compras' and coalesce(doc ->> 'status', 'cotando') = 'cotando');
+create policy "escritorio apaga cotacoes" on public.cotacoes for delete to authenticated
+  using (public.meu_papel() in ('compras', 'diretoria'));
+-- sem regra de UPDATE: ninguém grava direto; só pelas funções abaixo
+revoke update on public.cotacoes from authenticated;
+
+-- 4) Alteração parcial (preço, item, nº da OC, chegada…) -------------------------------
+create or replace function public.cotacao_patch(p_id text, p_patch jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  pap  text := public.meu_papel();
+  d    jsonb;
+  st   text;
+  k    text;
+  v    jsonb;
+  novo jsonb;
+  tot  integer;
+  cheg integer;
+  algum boolean;
+begin
+  if pap is null then
+    raise exception 'Seu login ainda não tem acesso liberado. Peça para o Pedro liberar.';
+  end if;
+  if p_patch is null or jsonb_typeof(p_patch) <> 'object' then
+    raise exception 'Alteração vazia.';
+  end if;
+  select doc into d from public.cotacoes where id = p_id for update;
+  if not found or not public.pode_ver_cotacao(d) then
+    raise exception 'A cotação % não existe mais.', p_id;
+  end if;
+  st := coalesce(d ->> 'status', 'cotando');
+  if p_patch ?| array['status', 'aprovacoes', 'devolucao'] then
+    raise exception 'A etapa só muda pelos botões de etapa.';
+  end if;
+
+  for k, v in select key, value from jsonb_each(p_patch) loop
+    continue when k in ('historico', 'atualizadoEm');
+    if pap in ('obra', 'gerente_obras') then
+      -- obra: só a chegada do material (etapas 7 e 8)
+      if k in ('entregas', 'notas') and st in ('pedido', 'entrega', 'concluida') and public.pode_confirmar(d) then
+        continue;
+      end if;
+      raise exception 'O seu acesso só confirma a chegada do material, depois do pedido feito.';
+    end if;
+    -- compras e diretoria
+    if k = 'entregas' then
+      raise exception 'Só a obra confirma a chegada do material.';
+    end if;
+    if st <> 'cotando' then
+      if k in ('precos', 'escolha') then
+        raise exception 'A cotação já saiu da montagem: preço e escolha não mudam mais. Para mudar, reabra a cotação.';
+      end if;
+      if k = 'itens' and exists (
+           select 1 from jsonb_each(v) e
+            where jsonb_typeof(e.value) <> 'object'
+               or exists (select 1 from jsonb_object_keys(e.value) x where x <> 'orcCodigo')) then
+        raise exception 'A cotação já saiu da montagem: os itens não mudam mais. Para mudar, reabra a cotação.';
+      end if;
+      if k = 'fornecedores' and exists (
+           select 1 from jsonb_each(v) e
+            where jsonb_typeof(e.value) <> 'object'
+               or exists (select 1 from jsonb_object_keys(e.value) x
+                           where x not in ('oc', 'ocAnexos', 'pedidoEm', 'previsao', 'pedido'))) then
+        raise exception 'A cotação já saiu da montagem: os fornecedores não mudam mais. Para mudar, reabra a cotação.';
+      end if;
+    end if;
+  end loop;
+
+  novo := public.jsonb_merge_deep(d, p_patch);
+
+  -- etapa 8: a situação sai do que já chegou (tudo = concluída; parte = entrega parcial)
+  if p_patch ? 'entregas' then
+    select count(*),
+           count(*) filter (where q.ch >= q.qt),
+           bool_or(q.ch > 0)
+      into tot, cheg, algum
+      from (select case when jsonb_typeof(novo -> 'entregas' -> i.key -> 'qtd') = 'number'
+                        then (novo -> 'entregas' -> i.key ->> 'qtd')::numeric else 0 end as ch,
+                   case when jsonb_typeof(i.value -> 'quant') = 'number'
+                        then (i.value ->> 'quant')::numeric else 0 end as qt
+              from jsonb_each(coalesce(novo -> 'itens', '{}'::jsonb)) i
+             where jsonb_typeof(i.value) = 'object') q;
+    novo := jsonb_set(novo, '{status}', to_jsonb(
+      case when tot > 0 and cheg = tot then 'concluida'
+           when coalesce(algum, false) then 'entrega'
+           else 'pedido' end));
+  end if;
+
+  update public.cotacoes set doc = novo, atualizado_em = now() where id = p_id;
+  return novo;
+end $$;
+
+-- 5) Mudança de etapa: confere quem pode, carimba nome e hora e grava no histórico ---------
+create or replace function public.cotacao_etapa(p_id text, p_de text, p_para text,
+                                                p_extra jsonb default '{}'::jsonb, p_texto text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  pap    text := public.meu_papel();
+  d      jsonb;
+  atual  text;
+  ok     boolean;
+  quem   jsonb;
+  motivo text;
+  patch  jsonb;
+  hist   jsonb;
+begin
+  if pap is null then
+    raise exception 'Seu login ainda não tem acesso liberado. Peça para o Pedro liberar.';
+  end if;
+  select doc into d from public.cotacoes where id = p_id for update;
+  if not found or not public.pode_ver_cotacao(d) then
+    raise exception 'A cotação % não existe mais.', p_id;
+  end if;
+  atual := coalesce(d ->> 'status', 'cotando');
+  if atual <> coalesce(p_de, '') then
+    raise exception 'Esta cotação mudou de etapa enquanto você olhava. Confira e tente de novo.';
+  end if;
+  p_extra := coalesce(p_extra, '{}'::jsonb);
+  motivo := nullif(btrim(coalesce(p_extra ->> 'motivo', '')), '');
+
+  ok := case
+    when atual = 'cotando'      and p_para = 'aprovacao'    then pap = 'compras'
+    when atual = 'aprovacao'    and p_para = 'aprovada'     then pap = 'diretoria'
+    when atual = 'aprovacao'    and p_para = 'cotando'      then pap in ('compras', 'diretoria')
+    when atual = 'aprovada'     and p_para = 'cotando'      then pap in ('compras', 'diretoria')
+    when atual in ('aprovada', 'oc') and p_para = 'oc_aprovacao' then pap = 'compras'
+    when atual = 'oc_aprovacao' and p_para = 'oc_aprovada'  then pap = 'diretoria'
+    when atual = 'oc_aprovacao' and p_para = 'oc'           then pap in ('compras', 'diretoria')
+    when atual = 'oc_aprovada'  and p_para = 'oc'           then pap in ('compras', 'diretoria')
+    when atual = 'oc_aprovada'  and p_para = 'pedido'       then pap = 'compras'
+    when atual = 'pedido'       and p_para = 'oc_aprovada'  then pap = 'compras' and coalesce(d -> 'entregas', '{}'::jsonb) = '{}'::jsonb
+    else false end;
+  if not coalesce(ok, false) then
+    raise exception 'O seu acesso não deixa levar esta cotação de "%" para "%".', atual, p_para;
+  end if;
+  if pap = 'diretoria' and atual in ('aprovacao', 'oc_aprovacao') and p_para in ('cotando', 'oc') and motivo is null then
+    raise exception 'Escreva o motivo da devolução.';
+  end if;
+
+  quem  := jsonb_build_object('em', now(), 'por', auth.uid(), 'porNome', public.meu_nome());
+  patch := jsonb_build_object('status', p_para, 'atualizadoEm', now());
+  if p_para = 'aprovacao' then
+    patch := patch || jsonb_build_object('aprovacoes', jsonb_build_object('cotacao', null), 'devolucao', null);
+    if jsonb_typeof(p_extra -> 'escolha') = 'object' then
+      patch := patch || jsonb_build_object('escolha', p_extra -> 'escolha');
+    end if;
+  elsif p_para = 'aprovada' then
+    patch := patch || jsonb_build_object('aprovacoes', jsonb_build_object('cotacao', quem));
+  elsif p_para = 'cotando' then
+    patch := patch || jsonb_build_object('aprovacoes', jsonb_build_object('cotacao', null, 'oc', null, 'departamento', null, 'diretoria', null));
+  elsif p_para = 'oc_aprovacao' then
+    patch := patch || jsonb_build_object('aprovacoes', jsonb_build_object('oc', null), 'devolucao', null);
+  elsif p_para = 'oc_aprovada' then
+    if atual = 'oc_aprovacao' then
+      patch := patch || jsonb_build_object('aprovacoes', jsonb_build_object('oc', quem));
+    end if;
+  elsif p_para = 'oc' then
+    patch := patch || jsonb_build_object('aprovacoes', jsonb_build_object('oc', null));
+  end if;
+  -- obra da cotação (para o engenheiro só ver a obra dele): o site manda ao enviar para aprovação
+  if p_para in ('aprovacao', 'oc_aprovacao') and jsonb_typeof(p_extra -> 'obraId') = 'string' then
+    patch := patch || jsonb_build_object('obraId', p_extra -> 'obraId');
+  end if;
+  -- devolução da diretoria: fica o motivo para Compras ver
+  if pap = 'diretoria' and atual in ('aprovacao', 'oc_aprovacao') and p_para in ('cotando', 'oc') then
+    patch := patch || jsonb_build_object('devolucao', quem || jsonb_build_object('etapa', atual, 'motivo', left(motivo, 1000)));
+  end if;
+
+  hist := coalesce(d -> 'historico', '[]'::jsonb)
+          || jsonb_build_array(quem || jsonb_build_object('texto',
+               left(coalesce(nullif(btrim(p_texto), ''), format('Mudou a etapa de %s para %s', atual, p_para)), 1200)));
+  if jsonb_array_length(hist) > 60 then
+    select jsonb_agg(e order by i) into hist
+      from jsonb_array_elements(hist) with ordinality t(e, i)
+     where i > jsonb_array_length(hist) - 60;
+  end if;
+  patch := patch || jsonb_build_object('historico', hist);
+
+  update public.cotacoes
+     set doc = public.jsonb_merge_deep(doc, patch), atualizado_em = now()
+   where id = p_id
+  returning doc into d;
+  return d;
+end $$;
+
+-- 6) Quem pode chamar o quê -----------------------------------------------------------
+revoke execute on function public.meu_papel()                 from public, anon;
+revoke execute on function public.minha_obra()                from public, anon;
+revoke execute on function public.meu_nome()                  from public, anon;
+revoke execute on function public.palavras_obra(text)         from public, anon;
+revoke execute on function public.cotacao_obra(jsonb)         from public, anon;
+revoke execute on function public.pode_ver_cotacao(jsonb)     from public, anon;
+revoke execute on function public.pode_confirmar(jsonb)       from public, anon;
+revoke execute on function public.cotacao_patch(text, jsonb)  from public, anon;
+revoke execute on function public.cotacao_etapa(text, text, text, jsonb, text) from public, anon;
+grant  execute on function public.meu_papel()                 to authenticated;
+grant  execute on function public.minha_obra()                to authenticated;
+grant  execute on function public.meu_nome()                  to authenticated;
+grant  execute on function public.palavras_obra(text)         to authenticated;
+grant  execute on function public.cotacao_obra(jsonb)         to authenticated;
+grant  execute on function public.pode_ver_cotacao(jsonb)     to authenticated;
+grant  execute on function public.pode_confirmar(jsonb)       to authenticated;
+grant  execute on function public.cotacao_patch(text, jsonb)  to authenticated;
+grant  execute on function public.cotacao_etapa(text, text, text, jsonb, text) to authenticated;
+
+notify pgrst, 'reload schema';
