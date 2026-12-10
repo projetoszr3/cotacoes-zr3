@@ -927,6 +927,8 @@ async function importarHist(file, origem){   // origem.driveId = veio do Google 
 const RX_COD_ORC = /^[A-Z]{1,2}\.\d{2}(\.\d{2}){0,3}$/;
 const RX_MAO_OBRA = /^\s*m[ãa]o[\s-]*de[\s-]*obra/i;
 const slugObra = s => semAcentoMin(s).replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'obra';
+/* obra já cadastrada com o mesmo nome (ex.: "Studio G8" = g8): usa a dela, não cria outra */
+const idObraPorNome = s => { const alvo = semAcentoMin(s).trim(); const o = (Array.isArray(S.obras)?S.obras:[]).find(x=>semAcentoMin(x.nome||"").trim()===alvo); return o ? o.obra_id : slugObra(s); };
 function painelOrc(){
   const p = el('section',{class:'painel'}, el('h3',{},'Orçamentos das obras (coluna ZR3 do mapa)'));
   const orcs = S.orcs;
@@ -945,7 +947,7 @@ function painelOrc(){
   const pend = S.orcPend;
   if (pend){
     const nome = el('input',{class:'busca', id:'orc-nome', 'data-k':'orc-nome', value:pend.nome, style:'width:200px'});
-    const existe = n => listaOrcs().find(o=>o.obra_id===slugObra(n));
+    const existe = n => listaOrcs().find(o=>o.obra_id===idObraPorNome(n));
     p.append(el('div',{class:'aviso', style:'display:grid;gap:8px;background:var(--accent-soft);color:var(--ink)'},
       el('div',{}, el('b',{}, pend.arquivo), ` · ${pend.nome_planilha||''} · ${fmtQ(pend.itens.length)} itens de material, total R$ ${fmtR(pend.total)}`,
         pend.mo ? el('span',{class:'muted'}, ` (${pend.mo} itens de mão de obra ficaram de fora)`) : null),
@@ -993,13 +995,13 @@ async function confirmarOrc(nome){
   nome = String(nome||'').trim(); if (!nome){ toast('Dê um nome para a obra.'); return; }
   const pend = S.orcPend; if (!pend) return;
   S.orcImp = true; render();
-  const {data:n, error} = await sb.rpc('orcamento_importar', {p_obra:{obra_id:slugObra(nome), nome, nome_planilha:pend.nome_planilha, arquivo:pend.arquivo, data:pend.data, por_nome:quem().porNome,
+  const {data:n, error} = await sb.rpc('orcamento_importar', {p_obra:{obra_id:idObraPorNome(nome), nome, nome_planilha:pend.nome_planilha, arquivo:pend.arquivo, data:pend.data, por_nome:quem().porNome,
     drive_id:(pend.origem && pend.origem.driveId) || null}, p_itens:pend.itens});
   S.orcImp = false;
   if (error){ toast(faltaTabela(error) ? 'Falta rodar o arquivo supabase/orcamento.sql no Supabase.' : 'Importação não concluída: '+error.message); render(); return; }
-  S.orcPend = null; S.orcItens.delete(slugObra(nome)); lerObras();   // o import cria ou atualiza a obra
+  S.orcPend = null; S.orcItens.delete(idObraPorNome(nome)); lerObras();   // o import cria ou atualiza a obra
   toast(`Orçamento de ${nome} importado: ${fmtQ(n)} itens de material.`);
-  await driveGuardarOrc(slugObra(nome), pend);   // do computador: guarda também no Drive (00 Orçamento da obra)
+  await driveGuardarOrc(idObraPorNome(nome), pend);   // do computador: guarda também no Drive (00 Orçamento da obra)
   await lerOrcamentos();
 }
 
