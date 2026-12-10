@@ -43,13 +43,48 @@ function curto(nome){
 let toastT;
 function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true, 4200); }
 
+/* Fluxo em 8 etapas, em 3 processos. O campo "status" do documento diz onde a cotação está.
+   As chaves antigas valem como antes: cotando = etapa 1, aprovacao = 2, aprovada = 3, pedido = 7.
+   feitas = quantas etapas já ficam com ✓; a seguinte é a atual. quem = papel que age agora. */
 const STATUS = {
-  cotando:  {label:'Em cotação', cls:'st-cotando', passo:0},
-  aprovacao:{label:'Aguardando aprovação', cls:'st-aprovacao', passo:1},
-  aprovada: {label:'Aprovada', cls:'st-aprovada', passo:2},
-  pedido:   {label:'Pedido feito', cls:'st-pedido', passo:3},
+  cotando:     {label:'Montando a cotação',   cls:'st-cotando',   feitas:0, quem:'compras',   agora:'Compras monta os itens, os fornecedores e os preços.'},
+  aprovacao:   {label:'Cotação para aprovar', cls:'st-aprovacao', feitas:1, quem:'diretoria', agora:'A diretoria confere a cotação e aprova ou devolve.'},
+  aprovada:    {label:'Cotação aprovada',     cls:'st-aprovada',  feitas:3, quem:'compras',   agora:'Compras faz a ordem de compra no UAU, digita o nº e anexa o PDF.'},
+  oc:          {label:'Fazendo a OC',         cls:'st-cotando',   feitas:3, quem:'compras',   agora:'Compras faz a ordem de compra no UAU, digita o nº e anexa o PDF.'},
+  oc_aprovacao:{label:'OC para aprovar',      cls:'st-aprovacao', feitas:4, quem:'diretoria', agora:'A diretoria confere a ordem de compra e aprova ou devolve.'},
+  oc_aprovada: {label:'OC aprovada',          cls:'st-aprovada',  feitas:6, quem:'compras',   agora:'Compras faz o pedido ao fornecedor e anota a data e a previsão de entrega.'},
+  pedido:      {label:'Pedido feito',         cls:'st-caminho',   feitas:7, quem:'obra',      agora:'A obra confirma, item por item, o que chegou.'},
+  entrega:     {label:'Entrega parcial',      cls:'st-parcial',   feitas:7, quem:'obra',      agora:'Chegou só uma parte. A obra confirma o resto quando chegar.'},
+  concluida:   {label:'Concluída',            cls:'st-pedido',    feitas:8, quem:null,        agora:'Tudo chegou na obra.'},
 };
-const PAPEIS = [['departamento','Compras / Departamento'],['diretoria','Diretoria']];
+const PROCESSOS = [
+  {nome:'Cotação',         etapas:['Montando','Aprovação da cotação','Aprovada']},
+  {nome:'Ordem de compra', etapas:['Ordem de compra','Aprovação da OC','OC aprovada']},
+  {nome:'Finalização',     etapas:['Pedido feito','Confirmação da obra']},
+];
+const stKey = d => STATUS[d && d.status] ? d.status : 'cotando';   // doc sem status ou com status estranho = etapa 1
+const stDe = d => STATUS[stKey(d)];
+/* aprovação da cotação: a nova (um clique da diretoria) ou, em cotação antiga, a da diretoria no modelo de 2 cliques */
+const aprovCot = d => { const ap = (d && d.aprovacoes) || {}; return (ap.cotacao && ap.cotacao.em) ? ap.cotacao : (ap.diretoria && ap.diretoria.em) ? ap.diretoria : null; };
+const aprovOC = d => { const ap = (d && d.aprovacoes) || {}; return ap.oc && ap.oc.em ? ap.oc : null; };
+const numOC = f => f.oc || f.pedido || '';   // "Nº do pedido" das cotações antigas = nº da OC
+
+/* ---------- papéis (tabela "equipe" no Supabase; só o SQL Editor muda) ---------- */
+/* compras: monta, faz a OC e o pedido · diretoria: a única que aprova (etapas 2 e 5)
+   gerente_obras: vê tudo e confirma chegada em qualquer obra · obra: confirma chegada; com obra_id, só a obra dele */
+const PAPEL_NOME = {compras:'Compras', diretoria:'Diretoria', gerente_obras:'Gerente de obras', obra:'Obra'};
+const papel = () => typeof S.papel==='string' && PAPEL_NOME[S.papel] ? S.papel : null;
+const ehCompras = () => papel()==='compras';
+const ehDiretoria = () => papel()==='diretoria';
+const ehGerente = () => papel()==='gerente_obras';
+const ehObra = () => papel()==='obra';
+const podeMexer = () => ehCompras() || ehDiretoria();     // escritório: orçamento, Drive, histórico do UAU
+/* obra da cotação: a gravada no envio para aprovação ou, em cotação antiga, a achada pelo nome da obra do mapa */
+const obraDoc = d => (d && d.obraId) || obraDaCotacao(d || {});
+const daMinhaObra = d => !(ehObra() && S.obraId) || obraDoc(d)===S.obraId;
+const podeConfirmar = d => ehGerente() || (ehObra() && daMinhaObra(d));
+const nomeObra = oid => { const o = listaOrcs().find(x=>x.obra_id===oid); return o ? o.nome : (oid || ''); };
+const SEM_ACESSO = 'Seu login ainda não tem acesso liberado. Peça para o Pedro liberar.';
 
 /* ---------- Supabase ---------- */
 const CFG = window.COTACOES_CONFIG || {};
@@ -57,8 +92,8 @@ const configurado = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && !/COLE_AQUI/
 const sb = (configurado && window.supabase) ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
 
 /* ---------- estado ---------- */
-const S = { me:null, pedirNome:false, docs:new Map(), loaded:false, erro:null, canal:null,
-  filtro:'abertas', busca:'', novaAberta:false, editando:false, colarAberto:false, confirmarExcluir:false,
+const S = { me:null, pedirNome:false, docs:new Map(), loaded:false, erro:null, canal:null, papel:undefined, papelNome:'', cargo:'', obraId:null, devolver:null,
+  filtro:'abertas', filtroMexido:false, busca:'', novaAberta:false, editando:false, colarAberto:false, confirmarExcluir:false,
   hist:new Map(), histPedindo:new Set(), convites:new Map(), convPedindo:new Set(),
   cfg:undefined, orcs:undefined, orcItens:new Map(), depara:new Map(), orcAberto:false, orcPend:null, orcImp:false, vinc:null, vincBusca:'', histAberto:false, histInfo:undefined, imp:null,
   refHist: (()=>{ try{ return localStorage.getItem('refHist') || 'ultima'; }catch(_){ return 'ultima'; } })() };
@@ -282,14 +317,19 @@ function modelo(d){
 /* ---------- gravação ---------- */
 function msgErro(e){
   const c = e && (e.code || e.status);
+  if (c==='P0001' && e.message) return e.message;   // recusa do banco (papel, etapa): a mensagem já vem em português
   if (c==='42501' || c===401 || c===403) return 'Sem permissão para alterar. Entre de novo com seu login.';
   if (c==='PGRST301' || /JWT/i.test(e && e.message || '')) return 'Sua sessão expirou. Entre de novo.';
   if (/Failed to fetch|NetworkError/i.test(e && e.message || '')) return 'Sem conexão com o banco. Confira a internet e tente de novo.';
   return 'Não foi possível salvar: ' + ((e && e.message) || 'erro desconhecido');
 }
-const quem = () => ({por: S.me ? S.me.id : null, porNome: S.me ? S.me.nome : ''});
+/* nome + cargo: há pessoas com o mesmo primeiro nome */
+const semDominio = e => String(e||'').replace('@'+DOMINIO_USUARIO, '');
+const nomeComCargo = () => S.me ? (S.me.nome || semDominio(S.me.email)) + (S.cargo ? ' ('+S.cargo+')' : '') : '';
+const quem = () => ({por: S.me ? S.me.id : null, porNome: nomeComCargo()});
 const filas = {};
 function salvar(id, patch, log){
+  if (!papel()){ toast(SEM_ACESSO); return Promise.resolve(); }
   const corpo = Object.assign({}, patch, {atualizadoEm: new Date().toISOString()});
   if (log){
     const d = S.docs.get(id) || {};
@@ -302,11 +342,25 @@ function salvar(id, patch, log){
   }).catch(e=>{ toast(msgErro(e)); });
   return filas[id];
 }
+/* Mudança de etapa: vai por uma função própria do banco, que confere o papel de quem clicou,
+   carimba nome e hora da aprovação e grava a linha no histórico. */
+function mudarEtapa(id, para, texto, extra){
+  if (!papel()){ toast(SEM_ACESSO); return Promise.resolve(); }
+  const d = S.docs.get(id); if (!d) return Promise.resolve();
+  const de = stKey(d);
+  S.devolver = null;
+  filas[id] = (filas[id]||Promise.resolve()).then(async ()=>{
+    const {data, error} = await sb.rpc('cotacao_etapa', {p_id:id, p_de:de, p_para:para, p_extra:extra||{}, p_texto:texto});
+    if (error) throw error;
+    if (data){ S.docs.set(id, data); agendar(); }
+  }).catch(e=>{ toast(/cotacao_etapa|schema cache|PGRST202/i.test((e&&e.message)||'') ? 'Falta rodar o arquivo supabase/equipe.sql no Supabase.' : msgErro(e)); });
+  return filas[id];
+}
 
 /* ---------- render com foco preservado ---------- */
 let rafPend=false;
 function agendar(){ if(rafPend) return; rafPend=true; requestAnimationFrame(()=>{rafPend=false; render();}); }
-window.addEventListener('hashchange', ()=>{ S.leitura=null; S.editando=false; S.colarAberto=false; S.confirmarExcluir=false; render(); window.scrollTo(0,0); });
+window.addEventListener('hashchange', ()=>{ S.leitura=null; S.devolver=null; S.editando=false; S.colarAberto=false; S.confirmarExcluir=false; render(); window.scrollTo(0,0); });
 
 function render(){
   const app = document.getElementById('app');
@@ -329,7 +383,32 @@ function render(){
 function renderTopo(){
   const eu = document.getElementById('eu');
   if (!S.me){ eu.replaceChildren(); return; }
-  eu.replaceChildren(el('span',{}, S.me.nome || S.me.email), el('button',{class:'sair', onclick:sair}, 'Sair'));
+  const tag = papel() ? (S.cargo || PAPEL_NOME[papel()]) + (S.obraId ? ' · '+nomeObra(S.obraId) : '') : '';
+  eu.replaceChildren(...[el('span',{}, S.me.nome || semDominio(S.me.email)), tag ? el('span',{class:'papel-tag'}, tag) : null,
+    el('button',{class:'sair', onclick:sair}, 'Sair')].filter(Boolean));
+}
+/* aviso para quem ainda não tem papel (só olha) ou quando falta a tabela da equipe no banco */
+function avisoAcesso(){
+  if (S.papel===undefined) return null;
+  if (S.papel && S.papel.erro==='falta-tabela') return el('div',{class:'aviso'}, 'Falta rodar o arquivo supabase/equipe.sql no Supabase. Até lá, o sistema fica só para olhar.');
+  if (S.papel && S.papel.erro) return el('div',{class:'aviso'}, 'Não foi possível ler o seu acesso: '+S.papel.erro+'. Recarregue a página.');
+  if (!papel()) return el('div',{class:'aviso'}, el('b',{}, 'Seu acesso ainda não foi liberado. '), 'Você pode olhar as cotações, mas não pode mudar nada. Peça para o Pedro liberar seu acesso.');
+  return null;
+}
+async function lerPapel(){
+  try {
+    const {data, error} = await sb.from('equipe').select('papel, nome, cargo, obra_id').eq('user_id', S.me.id);
+    if (error) throw error;
+    const r = (data||[])[0];
+    S.papel = r && PAPEL_NOME[r.papel] ? r.papel : null;
+    S.papelNome = (r && r.nome) || '';
+    S.cargo = (r && r.cargo) || '';
+    S.obraId = (r && r.papel==='obra' && r.obra_id) || null;
+    if (S.me && S.papelNome) S.me.nome = S.papelNome;     // o nome cadastrado na equipe vale mais que o digitado
+  } catch(e){ S.papel = {erro: /equipe|schema cache|does not exist|PGRST205|42P01/i.test((e && (e.message||e.code))||'') ? 'falta-tabela' : ((e && e.message)||String(e))}; }
+  if (S.me) S.pedirNome = !!papel() && !S.me.nome;
+  if (!S.filtroMexido) S.filtro = filtroInicial();
+  agendar();
 }
 
 /* ---------- telas de acesso ---------- */
@@ -341,17 +420,22 @@ function viewSemConfig(){
 function viewEntrar(){
   const f = el('form',{onsubmit:entrar},
     el('h3',{},'Entrar'),
-    el('label',{},'E-mail', el('input',{id:'l-email', type:'email', autocomplete:'username', required:true})),
+    el('label',{},'Usuário', el('input',{id:'l-usuario', type:'text', autocomplete:'username', autocapitalize:'none', spellcheck:'false', placeholder:'Ex.: maria', required:true})),
     el('label',{},'Senha', el('input',{id:'l-senha', type:'password', autocomplete:'current-password', required:true})),
     el('button',{class:'btn pri', type:'submit', id:'l-btn'}, 'Entrar'),
-    el('p',{class:'small muted', style:'margin:0'}, 'O acesso é criado pelo setor de Projetos. Se esqueceu a senha, peça para trocarem.'));
+    el('p',{class:'small muted', style:'margin:0'}, 'O acesso é criado pelo setor de Projetos. Esqueceu a senha? Peça para o Pedro trocar.'));
   return [el('section',{class:'painel entrar'}, f)];
 }
+/* Login por nome de usuário: o Supabase exige e-mail, então o usuário vira <usuario>@DOMINIO_USUARIO.
+   Quem digitar um e-mail (com @) entra com ele mesmo, como antes. */
+const DOMINIO_USUARIO = 'zr3.local';
+const normUsuario = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().trim().replace(/\s+/g,'.');
+const emailDoUsuario = s => String(s||'').includes('@') ? String(s).trim().toLowerCase() : normUsuario(s)+'@'+DOMINIO_USUARIO;
 async function entrar(e){
   e.preventDefault();
   const btn = document.getElementById('l-btn'); btn.disabled = true; btn.textContent = 'Entrando…';
-  const {error} = await sb.auth.signInWithPassword({email: document.getElementById('l-email').value.trim(), password: document.getElementById('l-senha').value});
-  if (error){ btn.disabled=false; btn.textContent='Entrar'; toast(/Invalid login/i.test(error.message) ? 'E-mail ou senha errados.' : 'Não foi possível entrar: '+error.message); }
+  const {error} = await sb.auth.signInWithPassword({email: emailDoUsuario(document.getElementById('l-usuario').value), password: document.getElementById('l-senha').value});
+  if (error){ btn.disabled=false; btn.textContent='Entrar'; toast(/Invalid login/i.test(error.message) ? 'Usuário ou senha errados.' : 'Não foi possível entrar: '+error.message); }
 }
 function viewNome(){
   return [el('section',{class:'painel entrar'}, el('form',{onsubmit:salvarNome},
@@ -371,67 +455,119 @@ async function sair(){ await sb.auth.signOut(); }
 
 /* ---------- LISTA ---------- */
 function proxNumero(){ let mx=0; for(const d of S.docs.values()) mx=Math.max(mx, Number(d.numero)||0); return mx+1; }
+/* filtros da lista, agrupando as 8 etapas */
+const FILTROS = [
+  ['abertas',   'Em andamento',    s=>s!=='concluida'],
+  ['cotacao',   'Em cotação',      s=>s==='cotando'],
+  ['aprovar',   'Para aprovar',    s=>s==='aprovacao' || s==='oc_aprovacao'],
+  ['oc',        'Ordem de compra', s=>s==='aprovada' || s==='oc' || s==='oc_aprovada'],
+  ['caminho',   'A caminho',       s=>s==='pedido' || s==='entrega'],
+  ['concluidas','Concluídas',      s=>s==='concluida'],
+  ['todas',     'Todas',           ()=>true],
+];
+/* filtro de entrada conforme o papel: obra vê o que está para chegar; diretoria, o que espera por ela */
+function filtroInicial(){
+  const docs = [...S.docs.values()];
+  const tem = k => { const f = FILTROS.find(x=>x[0]===k); return docs.some(d=>f[2](stKey(d))); };
+  if (ehObra()) return 'caminho';
+  if (ehGerente() && tem('caminho')) return 'caminho';
+  if (ehDiretoria() && tem('aprovar')) return 'aprovar';
+  return 'abertas';
+}
+/* entrega: quanto chegou de cada item (etapa 8) */
+function entregaDe(d, M){
+  const ent = (d && d.entregas) || {};
+  let tudo = 0, parte = 0;
+  const porItem = {};
+  for (const it of M.itens){
+    const q = Number(it.quant)||0, e = ent[it.id];
+    const ch = e && typeof e.qtd==='number' && isFinite(e.qtd) ? e.qtd : 0;
+    const ok = ch >= q && (q>0 || !!e);
+    porItem[it.id] = {q, ch, ok, e};
+    if (ok) tudo++; else if (ch>0) parte++;
+  }
+  return {porItem, tudo, parte, n:M.itens.length, completa: M.itens.length>0 && tudo===M.itens.length};
+}
+/* fornecedores de quem se compra (têm item escolhido) */
+const usadosDe = M => M.forns.filter(f=>M.porForn[f.id].escItens);
+function chipSituacao(d, M){
+  const k = stKey(d), st = STATUS[k];
+  const dev = devolucaoAtiva(d);
+  if (dev) return el('span',{class:'chip st-devolvida', title:'Motivo: '+(dev.motivo||'')}, k==='cotando' ? 'Cotação devolvida' : 'OC devolvida');
+  if (k==='entrega'){ const E = entregaDe(d, M); return el('span',{class:'chip '+st.cls}, `Entrega parcial · ${E.tudo} de ${E.n} itens`); }
+  return el('span',{class:'chip '+st.cls}, st.label);
+}
 function viewLista(){
   const out = [];
-  const docs = [...S.docs.entries()].map(([id,d])=>({id,d,M:modelo(d)}))
-    .sort((a,b)=>(Number(b.d.numero)||0)-(Number(a.d.numero)||0));
-  const cont = {abertas:0, cotando:0, aprovacao:0, aprovada:0, pedido:0, todas:docs.length};
-  for (const x of docs){ cont[x.d.status]=(cont[x.d.status]||0)+1; if(x.d.status!=='pedido') cont.abertas++; }
+  const prioObra = d => ((ehObra()||ehGerente()) && ['pedido','entrega'].includes(stKey(d))) ? 0 : 1;   // obra: primeiro o que está para chegar
+  const docs = [...S.docs.entries()].filter(([,d])=>daMinhaObra(d)).map(([id,d])=>({id,d,M:modelo(d)}))
+    .sort((a,b)=>prioObra(a.d)-prioObra(b.d) || (Number(b.d.numero)||0)-(Number(a.d.numero)||0));
+  const cont = {};
+  for (const [k,,f] of FILTROS) cont[k] = docs.filter(x=>f(stKey(x.d))).length;
 
   out.push(el('div',{class:'barra'},
     el('h2',{},'Cotações'),
     el('span',{class:'esp'}),
-    el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder:'Buscar nº, obra, material ou fornecedor', value:S.busca,
+    el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder: ehObra() ? 'Buscar nº, obra ou material' : 'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
-    botaoDrive(),
-    el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras'),
-    el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU'),
-    el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação')
+    podeMexer() ? botaoDrive() : null,
+    podeMexer() ? el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras') : null,
+    podeMexer() ? el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU') : null,
+    ehCompras() ? el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação') : null
   ));
-  if (S.orcAberto) out.push(painelOrc());
-  if (S.histAberto) out.push(painelHist());
+  const av = avisoAcesso(); if (av) out.push(av);
+  if (S.orcAberto && podeMexer()) out.push(painelOrc());
+  if (S.histAberto && podeMexer()) out.push(painelHist());
   out.push(el('div',{class:'filtros', role:'group', 'aria-label':'Filtrar por situação'},
-    [['abertas','Em andamento'],['cotando','Em cotação'],['aprovacao','Aguardando aprovação'],['aprovada','Aprovadas'],['pedido','Pedido feito'],['todas','Todas']]
-      .map(([k,l])=>el('button',{class:'filtro', 'aria-pressed':String(S.filtro===k), onclick:()=>{S.filtro=k; render();}}, `${l} (${cont[k]||0})`))
+    FILTROS.map(([k,l])=>el('button',{class:'filtro', 'aria-pressed':String(S.filtro===k), onclick:()=>{S.filtro=k; S.filtroMexido=true; render();}}, `${l} (${cont[k]||0})`))
   ));
-  if (S.novaAberta) out.push(formNova());
+  if (S.novaAberta && ehCompras()) out.push(formNova());
   if (S.erro) out.push(el('div',{class:'aviso'}, S.erro));
 
   const q = S.busca.trim().toLowerCase();
+  const filtro = (FILTROS.find(x=>x[0]===S.filtro) || FILTROS[0])[2];
   const vis = docs.filter(({d,M})=>{
-    if (S.filtro==='abertas' && d.status==='pedido') return false;
-    if (!['abertas','todas'].includes(S.filtro) && d.status!==S.filtro) return false;
+    if (!filtro(stKey(d))) return false;
     if (!q) return true;
     const txt = [d.numero,d.obra,d.empresa,d.assunto,d.comprador, ...M.itens.map(i=>i.descricao+' '+i.insumo), ...M.forns.map(f=>f.nome)].join(' ').toLowerCase();
     return txt.includes(q);
   });
 
   const painel = el('section',{class:'painel'});
-  if (!S.docs.size){
+  if (ehObra() && S.obraId) painel.append(el('p',{class:'small muted', style:'margin:0 0 8px'}, 'Mostrando só as cotações da obra '+nomeObra(S.obraId)+'.'));
+  if (!docs.length){
     painel.append(el('div',{class:'vazio'},
       el('h3',{}, S.loaded||S.erro ? 'Nenhuma cotação registrada ainda' : 'Carregando cotações…'),
-      el('p',{class:'muted'}, 'Cada cotação reúne os itens, o preço de cada fornecedor, a escolha, a aprovação e o nº do pedido. Clique em Nova cotação para lançar a primeira.')));
+      el('p',{class:'muted'}, ehCompras() ? 'Cada cotação reúne os itens, o preço de cada fornecedor, a escolha, as aprovações, a ordem de compra e a entrega. Clique em Nova cotação para lançar a primeira.'
+        : 'Quando Compras lançar uma cotação, ela aparece aqui.')));
   } else if (!vis.length){
     painel.append(el('div',{class:'vazio'}, el('p',{},'Nenhuma cotação com esse filtro.')));
   } else {
     const tb = el('tbody');
+    const visaoObra = ehObra();   // obra não vê preço nem fornecedor que perdeu
     for (const {id,d,M} of vis){
-      const st = STATUS[d.status]||STATUS.cotando;
       const mf = M.melhor && M.forns.find(f=>f.id===M.melhor);
+      const us = usadosDe(M);
+      const prev = us.map(f=>f.previsao).filter(Boolean).sort();
+      const ultima = visaoObra
+        ? el('td',{}, prev.length ? [el('div',{style:'font-weight:600'}, fmtData(prev[prev.length-1])), prev.length>1 && prev[0]!==prev[prev.length-1] ? el('div',{class:'muted small'}, 'a 1ª em '+fmtData(prev[0])) : null]
+            : el('span',{class:'muted'}, '—'))
+        : el('td',{class:'num'}, mf ? [el('div',{style:'font-weight:600'},'R$ '+fmtR(M.porForn[mf.id].total)), el('div',{class:'muted small'}, curto(mf.nome))] : el('span',{class:'muted'},'incompleta'));
       tb.append(el('tr',{onclick:()=>{location.hash='cot-'+id;}, tabindex:'0', onkeydown:e=>{if(e.key==='Enter') location.hash='cot-'+id;}},
         el('td',{class:'nro'}, d.numero),
         el('td',{class:'num m-esc', style:'text-align:left'}, fmtData(d.data)),
         el('td',{}, el('div',{style:'font-weight:500'}, d.assunto||'—'), el('div',{class:'muted small'}, [d.obra,d.empresa].filter(Boolean).join(' · ')),
-          el('div',{class:'muted small so-celular'}, fmtData(d.data)+' · '+M.itens.length+' itens'),
-          el('div',{class:'so-celular', style:'margin-top:4px'}, el('span',{class:'chip '+st.cls}, st.label))),
+          el('div',{class:'muted small so-celular'}, fmtData(d.data)+' · '+M.itens.length+' itens'+(visaoObra && prev.length ? ' · previsão '+fmtData(prev[prev.length-1]) : '')),
+          el('div',{class:'so-celular', style:'margin-top:4px'}, chipSituacao(d, M))),
         el('td',{class:'num m-esc'}, M.itens.length),
-        el('td',{class:'m-esc'}, M.forns.map(f=>curto(f.nome)).join(', ')||'—'),
-        el('td',{class:'num'}, mf ? [el('div',{style:'font-weight:600'},'R$ '+fmtR(M.porForn[mf.id].total)), el('div',{class:'muted small'}, curto(mf.nome))] : el('span',{class:'muted'},'incompleta')),
-        el('td',{class:'m-esc'}, el('span',{class:'chip '+st.cls}, st.label))
+        el('td',{class:'m-esc'}, (visaoObra ? us : M.forns).map(f=>curto(f.nome)).join(', ')||'—'),
+        ultima,
+        el('td',{class:'m-esc'}, chipSituacao(d, M))
       ));
     }
+    const cols = ['Nº','Data','Material / obra','Itens', visaoObra?'Comprado de':'Fornecedores', visaoObra?'Previsão de entrega':'Menor proposta','Situação'];
     painel.append(el('div',{class:'rolagem'}, el('table',{class:'lista'},
-      el('thead',{}, el('tr',{}, ['Nº','Data','Material / obra','Itens','Fornecedores','Menor proposta','Situação'].map((t,i)=>el('th',{class: ((i===3||i===5)?'num':'')+([1,3,4,6].includes(i)?' m-esc':'')},t)))),
+      el('thead',{}, el('tr',{}, cols.map((t,i)=>el('th',{class: ((i===3||(i===5&&!visaoObra))?'num':'')+([1,3,4,6].includes(i)?' m-esc':'')},t)))),
       tb)));
   }
   out.push(painel);
@@ -605,7 +741,6 @@ async function confirmarOrc(nome){
 /* ---------- NOVA COTAÇÃO: 1) obra  2) PDF do mapa do UAU  (ou, sem PDF, preencher na mão) ----------
    Estado só desta tela, fora do S. fase: 'escolher' | 'lendo' (lendo ou gravando) | 'aviso' (obra diferente) | 'erro' */
 const NOVA = {obra:null, fase:'escolher', msg:'', arq:'', pend:null, manual:false, campos:{}};
-const nomeObra = oid => { const o = listaOrcs().find(x=>x.obra_id===oid); return o ? o.nome : ''; };
 function novaReset(){ NOVA.fase='escolher'; NOVA.msg=''; NOVA.arq=''; NOVA.pend=null; }
 function formNova(){
   const orcs = listaOrcs(), carregando = S.orcs===undefined, precisaObra = orcs.length > 0;
@@ -703,23 +838,36 @@ function viewDetalhe(id){
   const d = S.docs.get(id);
   const voltar = el('a',{class:'link', href:'#'}, '← Todas as cotações');
   if (!d) return [voltar, el('div',{class:'painel vazio'}, S.loaded ? 'Esta cotação foi apagada ou o link está errado.' : 'Carregando…')];
-  pedirHist(Object.values(d.itens||{}).map(i=>i && i.insumo));
+  if (!ehObra()) pedirHist(Object.values(d.itens||{}).map(i=>i && i.insumo));   // a obra não vê o mapa de preços
   const M = modelo(d);
-  const st = STATUS[d.status] || STATUS.cotando;
-  const edit = S.editando && d.status==='cotando';
+  if (!daMinhaObra(d)) return [voltar, el('div',{class:'painel vazio'}, 'Esta cotação é de outra obra.')];
+  const k = stKey(d), st = STATUS[k];
+  const edit = S.editando && k==='cotando' && ehCompras();
+  const visaoObra = ehObra();      // engenheiro/almoxarife: sem mapa de preços
   const out = [voltar];
 
   const acoes = el('div',{class:'acoes'});
-  if (d.status==='cotando'){
-    acoes.append(el('button',{class:'btn', onclick:()=>{S.editando=!S.editando; S.colarAberto=false; render();}}, edit?'Concluir edição':'Editar preços e itens'));
-    acoes.append(el('button',{class:'btn pri', onclick:()=>enviarAprovacao(id,d,M)}, 'Enviar para aprovação'));
+  if (ehCompras()){
+    if (k==='cotando'){
+      acoes.append(el('button',{class:'btn', onclick:()=>{S.editando=!S.editando; S.colarAberto=false; render();}}, edit?'Concluir edição':'Editar preços e itens'));
+      acoes.append(el('button',{class:'btn pri', onclick:()=>enviarAprovacao(id,d,M)}, 'Enviar para aprovação'));
+    }
+    if (k==='aprovacao') acoes.append(el('button',{class:'btn', title:'Tira da aprovação para mudar alguma coisa', onclick:()=>mudarEtapa(id,'cotando','Puxou de volta para mudar a cotação')}, 'Puxar de volta para mudar'));
+    if (k==='aprovada') acoes.append(el('button',{class:'btn', title:'Volta para a etapa 1. Vai precisar de nova aprovação.', onclick:()=>mudarEtapa(id,'cotando','Reabriu a cotação (vai precisar de nova aprovação)')}, 'Reabrir cotação'));
+    if (k==='aprovada' || k==='oc') acoes.append(el('button',{class:'btn pri', onclick:()=>enviarOC(id,d,M)}, 'Enviar OC para aprovação'));
+    if (k==='oc_aprovacao') acoes.append(el('button',{class:'btn', onclick:()=>mudarEtapa(id,'oc','Puxou a OC de volta para mudar')}, 'Puxar a OC de volta'));
+    if (k==='oc_aprovada'){
+      acoes.append(el('button',{class:'btn', title:'Volta para a etapa 4. Vai precisar de nova aprovação.', onclick:()=>mudarEtapa(id,'oc','Reabriu a OC (vai precisar de nova aprovação)')}, 'Corrigir a OC'));
+      acoes.append(el('button',{class:'btn ok', onclick:()=>marcarPedido(id,d,M)}, 'Pedido feito ao fornecedor'));
+    }
+    if (k==='pedido' && !Object.keys(d.entregas||{}).length) acoes.append(el('button',{class:'btn', onclick:()=>mudarEtapa(id,'oc_aprovada','Desfez o "pedido feito"')}, 'Desfazer pedido feito'));
   }
-  if (d.status==='aprovacao') acoes.append(el('button',{class:'btn', onclick:()=>reabrir(id,'Voltou para cotação')}, 'Voltar para cotação'));
-  if (d.status==='aprovada'){
-    acoes.append(el('button',{class:'btn', onclick:()=>reabrir(id,'Reabriu a cotação')}, 'Reabrir'));
-    acoes.append(el('button',{class:'btn ok', onclick:()=>marcarPedido(id,d,M)}, 'Marcar pedido feito'));
+  if (ehDiretoria() && (k==='aprovacao' || k==='oc_aprovacao')){
+    const oc = k==='oc_aprovacao';
+    acoes.append(el('button',{class:'btn', onclick:()=>{S.devolver={id, oc}; render(); setTimeout(()=>{ const t=document.getElementById('dev-motivo'); if(t) t.focus(); });}}, 'Devolver'));
+    acoes.append(el('button',{class:'btn ok', onclick:()=> oc ? aprovarOC(id,d,M) : aprovarCotacao(id,d,M)}, oc ? 'Aprovar a OC' : 'Aprovar a cotação'));
   }
-  acoes.append(el('button',{class:'btn', onclick:()=>baixarPDF(id), title:'A4 deitada, tudo numa folha'}, 'Baixar PDF (1 folha)'));
+  if (!visaoObra) acoes.append(el('button',{class:'btn', onclick:()=>baixarPDF(id), title:'A4 deitada, tudo numa folha'}, 'Baixar PDF (1 folha)'));
 
   const meta = el('div',{class:'meta'});
   if (edit){
@@ -735,22 +883,33 @@ function viewDetalhe(id){
   }
   out.push(el('section',{class:'cab'},
     el('div',{class:'titulo'},
-      el('div',{class:'linha'}, el('h2',{}, `Cotação nº ${d.numero}`), el('span',{class:'chip '+st.cls}, st.label)),
+      el('div',{class:'linha'}, el('h2',{}, `Cotação nº ${d.numero}`), chipSituacao(d, M)),
       !edit && d.assunto ? el('div',{style:'font-weight:500'}, d.assunto) : null,
       meta),
     acoes));
 
-  out.push(el('ol',{class:'etapas', 'aria-label':'Andamento'},
-    ['Cotação','Aprovação','Aprovada','Pedido feito'].map((t,i)=>{ const feita = i<st.passo || (st.passo===3&&i===3);
-      return el('li',{class: feita ? 'feita' : i===st.passo ? 'atual' : ''}, el('span',{class:'n'}, feita?'✓':String(i+1)), t); })));
+  out.push(barraEtapas(d, M));
+  const av = avisoAcesso(); if (av) out.push(av);
+  const dev = devolucaoAtiva(d);
+  if (dev) out.push(el('div',{class:'aviso ruim-aviso'}, el('b',{}, (k==='cotando' ? 'Cotação devolvida' : 'OC devolvida')+' pela diretoria'),
+    ` (${dev.porNome||'diretoria'}, ${fmtDH(dev.em)}): `, el('span',{style:'white-space:pre-wrap'}, dev.motivo||'')));
+  if (S.devolver && S.devolver.id===id && ehDiretoria() && (k==='aprovacao' || k==='oc_aprovacao')) out.push(caixaDevolver(id, k==='oc_aprovacao'));
 
-  pedirConvites(id);
-  out.push(folhaMapa(id,d,M,edit));
-  if (S.leitura && S.leitura.id===id) out.push(painelLeitura(id,d,M));
-  out.push(el('div',{class:'grade'}, painelResumo(d,M), painelLinks(id,d,M), painelAprovacao(id,d), painelPedidos(id,d,M), painelAnexos(id,d,M)));
+  const fase3 = ['pedido','entrega','concluida'].includes(k);
+  if (visaoObra){
+    out.push(painelEntrega(id,d,M));
+    out.push(el('div',{class:'grade'}, painelAprovacao(id,d,M), painelOC(id,d,M)));
+  } else {
+    if (fase3) out.push(painelEntrega(id,d,M));
+    pedirConvites(id);
+    out.push(folhaMapa(id,d,M,edit));
+    if (S.leitura && S.leitura.id===id) out.push(painelLeitura(id,d,M));
+    out.push(el('div',{class:'grade'}, painelResumo(d,M), painelAprovacao(id,d,M), st.feitas>=3 ? painelOC(id,d,M) : null,
+      k==='cotando' && podeMexer() ? painelLinks(id,d,M) : null, painelAnexos(id,d,M)));
+  }
 
   const obs = el('section',{class:'painel'}, el('h3',{},'Observações'));
-  if (d.status==='cotando') obs.append(campoArea(d.observacoes||'', v=>salvar(id,{observacoes:v}), 'h-obs'));
+  if (k==='cotando' && ehCompras()) obs.append(campoArea(d.observacoes||'', v=>salvar(id,{observacoes:v}), 'h-obs'));
   else obs.append(el('p',{style:'margin:0;white-space:pre-wrap'}, d.observacoes || el('span',{class:'muted'},'Sem observações.')));
   const hist = Array.isArray(d.historico) ? d.historico.slice().reverse() : [];
   out.push(el('div',{class:'grade'}, obs,
@@ -758,7 +917,7 @@ function viewDetalhe(id){
       el('summary',{},`Histórico (${hist.length})`),
       el('ul',{class:'hist', style:'margin-top:10px'}, hist.map(h=>el('li',{}, el('time',{}, fmtDH(h.em)), el('span',{}, (h.porNome||'Alguém da equipe')+': '+h.texto))))))));
 
-  out.push(S.confirmarExcluir
+  if (podeMexer()) out.push(S.confirmarExcluir
     ? el('div',{class:'confirma'}, el('span',{},`Apagar a cotação nº ${d.numero} de vez, com os PDFs anexados?`),
         el('button',{class:'btn perigo', onclick:()=>excluir(id)},'Sim, apagar'),
         el('button',{class:'btn', onclick:()=>{S.confirmarExcluir=false; render();}},'Cancelar'))
@@ -801,7 +960,7 @@ function totalRefPe(M, edit){
 }
 function folhaMapa(id,d,M,edit){
   const {itens, forns, porItem, porForn} = M;
-  const podeEscolher = !edit && d.status==='cotando';
+  const podeEscolher = !edit && stKey(d)==='cotando' && ehCompras();
   const nF = forns.length;
 
   const h1 = el('tr',{},
@@ -865,7 +1024,7 @@ function folhaMapa(id,d,M,edit){
     }
     if (edit) tr.append(el('td',{}));
     tb.append(tr);
-    if (comZR3 && S.vinc && S.vinc.cot===id && S.vinc.item===it.id) tb.append(linhaVincular(id, d, it, M, 6+2+nF*2));
+    if (comZR3 && podeMexer() && S.vinc && S.vinc.cot===id && S.vinc.item===it.id) tb.append(linhaVincular(id, d, it, M, 6+2+nF*2));
   });
   if (edit){
     tb.append(el('tr',{class:'add'}, el('td',{colspan:String(6+nF*2+1)},
@@ -1074,20 +1233,21 @@ function celulasZR3(id, d, it, pi){
   if (!o) return [el('td',{colspan:'2', class:'zr3 muted small', style:'text-align:center'}, '—')];
   if (o.carregando) return [el('td',{colspan:'2', class:'zr3 muted small', style:'text-align:center'}, '…')];
   const abrir = ()=>{ S.vinc = {cot:id, item:it.id}; S.vincBusca=''; render(); };
+  const mexe = podeMexer();   // ligar ao orçamento: só o escritório
   if (o.semVinculo) return [el('td',{colspan:'2', class:'zr3', style:'text-align:center'},
-    el('button',{class:'btn mini', title:'Ligar este item a um item da planilha de orçamento', onclick:abrir}, 'Vincular'))];
-  const tirar = o.auto ? el('button',{class:'x', title:'Não é este: tirar a ligação automática deste item', 'aria-label':'Tirar ligação automática', onclick:()=>desvincular(id, it, o)}, '×')
+    mexe ? el('button',{class:'btn mini', title:'Ligar este item a um item da planilha de orçamento', onclick:abrir}, 'Vincular') : el('span',{class:'muted small'}, 'sem ligação'))];
+  const tirar = !mexe ? null : o.auto ? el('button',{class:'x', title:'Não é este: tirar a ligação automática deste item', 'aria-label':'Tirar ligação automática', onclick:()=>desvincular(id, it, o)}, '×')
     : el('button',{class:'x', title: o.deDepara ? `Desfazer a ligação ${icChave(it.insumo)} → ${o.cod} (vale para todas as cotações)` : 'Desfazer a ligação deste item', 'aria-label':'Desfazer ligação com o orçamento',
     onclick:()=>desvincular(id, it, o)}, '×');
   if (o.faltaNaObra) return [el('td',{colspan:'2', class:'zr3 small', style:'text-align:center'},
-    el('span',{class:'muted'}, `${o.cod} não está no orçamento desta obra`), ' ', el('button',{class:'link', onclick:abrir}, 'trocar'), tirar)];
+    el('span',{class:'muted'}, `${o.cod} não está no orçamento desta obra`), ' ', mexe ? el('button',{class:'link', onclick:abrir}, 'trocar') : null, tirar)];
   const dica = `${o.cod} · ${o.descricao||''} (${o.unid||'—'})`;
   return [
     el('td',{class:'num zr3', title:dica},
       o.preco==null ? '—' : fmtU(o.preco),
-      el('span',{class:'zr3-cod'}, el('button',{class:'link', title:'Trocar o item do orçamento', onclick:abrir}, o.cod), tirar),
+      el('span',{class:'zr3-cod'}, mexe ? el('button',{class:'link', title:'Trocar o item do orçamento', onclick:abrir}, o.cod) : o.cod, tirar),
       o.auto ? el('span',{class:'zr3-auto'}, el('span',{title:`Ligado sozinho pelo nome: ${o.descricao}. Confira; o ✓ grava a ligação para as próximas cotações.`}, 'pelo nome'),
-        ' ', el('button',{class:'link', title:'Está certo: gravar esta ligação', 'aria-label':'Confirmar ligação', onclick:()=>vincular(id, it, o.cod)}, '✓')) : null,
+        ' ', mexe ? el('button',{class:'link', title:'Está certo: gravar esta ligação', 'aria-label':'Confirmar ligação', onclick:()=>vincular(id, it, o.cod)}, '✓') : null) : null,
       o.unidDif ? el('span',{class:'aviso-u'}, `⚠ orçado em ${o.unid}`) : null),
     el('td',{class:'num zr3', title: o.unidDif ? 'Unidade do orçamento diferente da cotação: não entra no total' : dica}, o.preco==null || o.unidDif ? '—' : fmtR(r2(o.preco*pi.q)))];
 }
@@ -1355,31 +1515,146 @@ function painelResumo(d,M){
   if (usados.length>1) ls.append(el('p',{class:'small muted', style:'margin:4px 0 0'}, `A compra fica dividida em ${usados.length} fornecedores.`));
   p.append(ls); return p;
 }
-function painelAprovacao(id,d){
-  const p = el('section',{class:'painel'}, el('h3',{},'Aprovação'));
+/* ---------- andamento: 8 etapas em 3 processos ---------- */
+function devolucaoAtiva(d){
+  const dv = d && d.devolucao; if (!dv || !dv.motivo) return null;
+  const k = stKey(d);
+  return (dv.etapa==='aprovacao' && k==='cotando') || (dv.etapa==='oc_aprovacao' && k==='oc') ? dv : null;
+}
+function suaVez(d){
+  const q = stDe(d).quem;
+  return (q==='compras' && ehCompras()) || (q==='diretoria' && ehDiretoria()) || (q==='obra' && podeConfirmar(d));
+}
+function barraEtapas(d, M){
+  const k = stKey(d), st = STATUS[k];
+  let n = 0;
+  const grupos = PROCESSOS.map((pr, gi)=>{
+    const ini = n + 1;
+    const lis = pr.etapas.map(t=>{
+      n++;
+      const feita = n<=st.feitas, atual = n===st.feitas+1, parcial = atual && k==='entrega';
+      return el('li',{class: feita ? 'feita' : atual ? 'atual'+(parcial?' parcial':'') : ''},
+        el('span',{class:'n'}, feita ? '✓' : String(n)), el('span',{}, t, parcial ? el('span',{class:'small'}, ' · parcial') : null));
+    });
+    const situ = n<=st.feitas ? ' feito' : (st.feitas+1>=ini && st.feitas+1<=n) ? ' agora' : '';
+    return el('div',{class:'proc'+situ}, el('div',{class:'proc-tit'}, `Processo ${gi+1} · ${pr.nome}`), el('ol',{class:'etapas'}, lis));
+  });
+  const dono = st.quem==='compras' ? 'Compras' : st.quem==='diretoria' ? 'Diretoria' : st.quem==='obra' ? 'Obra ou gerente de obras' : '';
+  const vez = suaVez(d);
+  return el('section',{class:'andamento', 'aria-label':'Andamento da compra'},
+    el('div',{class:'procs'}, grupos),
+    el('p',{class:'agora'+(vez?' sua-vez':'')}, el('b',{}, vez ? 'Sua vez: ' : 'Agora: '), st.agora,
+      !vez && dono ? el('span',{class:'muted'}, ` Quem faz: ${dono}.`) : null));
+}
+
+/* ---------- painéis ---------- */
+function painelAprovacao(id,d,M){
+  const k = stKey(d), st = STATUS[k];
+  const p = el('section',{class:'painel'}, el('h3',{},'Aprovações da diretoria'));
   const box = el('div',{class:'aprov'});
-  const ap = d.aprovacoes||{};
-  for (const [k,rot] of PAPEIS){
-    const a = ap[k];
-    if (a && a.em) box.append(el('div',{class:'caixa feita'}, el('div',{}, el('div',{class:'rotulo'},rot), el('div',{class:'quem'}, el('b',{}, a.porNome||'Alguém da equipe'), el('span',{class:'muted small'}, fmtDH(a.em)))), el('span',{class:'chip st-aprovada'},'Aprovado')));
-    else box.append(el('div',{class:'caixa'}, el('div',{}, el('div',{class:'rotulo'},rot), el('div',{class:'muted small'}, d.status==='aprovacao' ? 'Pendente' : d.status==='cotando' ? 'Aguardando envio para aprovação' : '—')),
-      d.status==='aprovacao' ? el('button',{class:'btn ok mini', onclick:()=>aprovar(id,k,rot)}, 'Aprovar') : null));
-  }
+  const caixa = (rot, a, esperando, txt, oc) => a
+    ? el('div',{class:'caixa feita'}, el('div',{}, el('div',{class:'rotulo'},rot), el('div',{class:'quem'}, el('b',{}, a.porNome||'Diretoria'), el('span',{class:'muted small'}, fmtDH(a.em)))), el('span',{class:'chip st-aprovada'},'Aprovado'))
+    : el('div',{class:'caixa'+(esperando?' esperando':'')}, el('div',{}, el('div',{class:'rotulo'},rot), el('div',{class:'muted small'}, txt)),
+        esperando && ehDiretoria() ? el('div',{class:'acoes-link'},
+          el('button',{class:'btn mini', onclick:()=>{S.devolver={id, oc}; render();}}, 'Devolver'),
+          el('button',{class:'btn ok mini', onclick:()=> oc ? aprovarOC(id,d,M) : aprovarCotacao(id,d,M)}, 'Aprovar')) : null);
+  const ac = aprovCot(d), ao = aprovOC(d);
+  box.append(caixa('Cotação', ac, k==='aprovacao',
+    k==='aprovacao' ? 'Esperando a diretoria' : k==='cotando' ? 'Compras ainda não enviou' : '—', false));
+  box.append(caixa('Ordem de compra', ao, k==='oc_aprovacao',
+    k==='oc_aprovacao' ? 'Esperando a diretoria' : st.feitas<3 ? 'Depois que a cotação for aprovada' : (k==='aprovada'||k==='oc') ? 'Compras ainda não enviou' : 'Cotação antiga, de antes desta etapa', true));
   p.append(box);
-  p.append(el('p',{class:'small muted', style:'margin:10px 0 0'}, 'A aprovação fica registrada com o nome e a hora de quem clicou, sem precisar imprimir e assinar.'));
+  const ap = d.aprovacoes||{};
+  if (!(ap.cotacao && ap.cotacao.em) && ap.departamento && ap.departamento.em)
+    p.append(el('p',{class:'small muted', style:'margin:8px 0 0'}, `Cotação antiga: Compras também aprovou (${ap.departamento.porNome||'—'}, ${fmtDH(ap.departamento.em)}).`));
+  p.append(el('p',{class:'small muted', style:'margin:10px 0 0'}, 'Só a diretoria aprova. Fica registrado o nome e a hora de quem clicou, sem precisar imprimir e assinar.'));
   return p;
 }
-function painelPedidos(id,d,M){
-  const p = el('section',{class:'painel pedidos'}, el('h3',{},'Pedidos de compra'));
-  const usados = M.forns.filter(f=>M.porForn[f.id].escItens);
-  const ls = el('div',{class:'linhas'});
-  if (!usados.length) ls.append(el('p',{class:'muted', style:'margin:0'}, 'Aparece aqui quando houver fornecedor escolhido.'));
-  for (const f of usados){
-    ls.append(el('div',{class:'l'}, el('span',{}, el('b',{}, curto(f.nome)), el('div',{class:'small muted'}, 'R$ '+fmtR(M.porForn[f.id].escSub+M.porForn[f.id].frete))),
-      d.status!=='pedido' ? campoTxt(f.pedido||'', v=>salvar(id,{fornecedores:{[f.id]:{pedido:v}}}, `Nº do pedido de ${curto(f.nome)}: ${v||'apagado'}`), {k:'pd-'+f.id, ph:'Nº do pedido'})
-                          : el('span',{class:'num'}, f.pedido || '—')));
+function caixaDevolver(id, oc){
+  const t = el('textarea',{id:'dev-motivo', class:'cell-in', rows:'3', 'data-k':'dev-motivo', style:'resize:vertical',
+    placeholder: oc ? 'Ex.: o nº da OC não bate com o PDF' : 'Ex.: falta cotar mais um fornecedor', 'aria-label':'Motivo da devolução',
+    oninput:e=>{ if (S.devolver) S.devolver.txt = e.target.value; }});
+  t.value = (S.devolver && S.devolver.txt) || '';
+  return el('section',{class:'painel devolver'},
+    el('h3',{}, oc ? 'Devolver a OC para Compras' : 'Devolver a cotação para Compras'),
+    el('p',{class:'small muted', style:'margin:0 0 8px'}, (oc ? 'A OC volta para a etapa 4.' : 'A cotação volta para a etapa 1.')+' Escreva o que precisa mudar. Compras vê o motivo.'),
+    t,
+    el('div',{class:'barra', style:'margin-top:8px'},
+      el('button',{class:'btn perigo', onclick:()=>{ const m = t.value.trim(); if (!m){ toast('Escreva o motivo.'); t.focus(); return; } devolver(id, oc, m); }}, 'Devolver'),
+      el('button',{class:'btn', onclick:()=>{ S.devolver=null; render(); }}, 'Cancelar')));
+}
+/* etapas 4 a 7: nº e PDF da OC (por fornecedor), data do pedido e previsão de entrega */
+function painelOC(id,d,M){
+  const k = stKey(d), st = STATUS[k];
+  const editaOC = ehCompras() && (k==='aprovada' || k==='oc');
+  const editaPed = ehCompras() && k==='oc_aprovada';
+  const editaPrev = ehCompras() && ['oc_aprovada','pedido','entrega'].includes(k);
+  const comPedido = st.feitas>=6;
+  const p = el('section',{class:'painel oc'}, el('h3',{}, comPedido ? 'Ordem de compra e pedido' : 'Ordem de compra'));
+  if (st.feitas<3){ p.append(el('p',{class:'muted', style:'margin:0'}, 'Depois que a diretoria aprovar a cotação, Compras faz a OC no UAU e lança aqui o nº e o PDF.')); return p; }
+  const us = usadosDe(M);
+  if (!us.length) p.append(el('p',{class:'muted', style:'margin:0'}, 'Nenhum fornecedor escolhido.'));
+  if (editaOC) p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, 'Faça a OC no UAU. Aqui, digite o nº e anexe o PDF de cada fornecedor. Depois, "Enviar OC para aprovação".'));
+  if (editaPed) p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, 'Faça o pedido ao fornecedor. Anote a data e a previsão de entrega. Depois, "Pedido feito ao fornecedor".'));
+  for (const f of us){
+    const anx = Array.isArray(f.ocAnexos) ? f.ocAnexos : [];
+    const inp = el('input',{type:'file', accept:'application/pdf,image/*', multiple:true, hidden:true, onchange:async e=>{ const fs=[...e.target.files]; e.target.value=''; await enviarPdfOC(id,f,fs); }});
+    const campo = (rot, conteudo) => el('label',{class:'oc-campo'}, el('span',{class:'rotulo'}, rot), conteudo);
+    const caixa = el('div',{class:'f'},
+      el('div',{class:'barra'}, el('b',{}, f.nome ? curto(f.nome) : 'Fornecedor'), ehObra() ? null : el('span',{class:'muted small'}, 'R$ '+fmtR(M.porForn[f.id].escSub+M.porForn[f.id].frete))),
+      el('div',{class:'oc-campos'},
+        campo('Nº da OC', editaOC ? campoTxt(numOC(f), v=>salvar(id,{fornecedores:{[f.id]:{oc:v}}}, `Nº da OC de ${curto(f.nome)}: ${v||'apagado'}`), {k:'oc-'+f.id, ph:'Nº da OC no UAU'}) : el('b',{}, numOC(f)||'—')),
+        comPedido ? campo('Pedido feito em', editaPed ? campoTxt(f.pedidoEm||'', v=>salvar(id,{fornecedores:{[f.id]:{pedidoEm:v}}}), {k:'pe-'+f.id, type:'date', ph:'Data do pedido'}) : el('b',{}, fmtData(f.pedidoEm)||'—')) : null,
+        comPedido ? campo('Previsão de entrega', editaPrev ? campoTxt(f.previsao||'', v=>salvar(id,{fornecedores:{[f.id]:{previsao:v}}}, `Previsão de entrega de ${curto(f.nome)}: ${v?fmtData(v):'apagada'}`), {k:'pv-'+f.id, type:'date', ph:'Previsão'}) : el('b',{}, fmtData(f.previsao)||'—')) : null),
+      el('div',{class:'anexos-mini'},
+        anx.length ? el('ul',{}, anx.map(a=>el('li',{}, '📄', el('a',{class:'link', href:'#', onclick:e=>{e.preventDefault(); abrirAnexo(a);}}, a.nome||'PDF da OC'),
+            editaOC ? el('button',{class:'x', title:'Tirar o PDF', 'aria-label':'Tirar o PDF da OC', onclick:()=>tirarPdfOC(id,f,a)},'×') : null)))
+          : el('span',{class:'small muted'}, editaOC ? 'Falta o PDF da OC.' : 'Sem PDF da OC.'),
+        editaOC ? [inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ PDF da OC')] : null));
+    p.append(caixa);
   }
-  p.append(ls); return p;
+  return p;
+}
+/* etapa 8: a obra confirma item por item o que chegou; nota fiscal ou foto é opcional */
+function painelEntrega(id,d,M){
+  const k = stKey(d);
+  const fase = ['pedido','entrega','concluida'].includes(k);
+  const pode = fase && podeConfirmar(d);
+  const E = entregaDe(d, M);
+  const p = el('section',{class:'painel entrega'}, el('h3',{}, 'Chegada na obra'));
+  if (!fase){ p.append(el('p',{class:'muted', style:'margin:0'}, 'Aparece aqui depois que Compras fizer o pedido ao fornecedor.')); return p; }
+  const res = E.completa ? el('b',{class:'bom'}, '✓ Tudo chegou.')
+    : el('span',{}, el('b',{}, `${E.tudo} de ${E.n} itens chegaram completos`), E.parte ? `, ${E.parte} chegou só uma parte` : '', '.');
+  p.append(el('div',{class:'barra'}, res, el('span',{class:'esp'}),
+    pode && !E.completa ? el('button',{class:'btn ok', onclick:()=>confirmarTudo(id,d,M)}, 'Chegou tudo') : null));
+  if (pode && !E.completa) p.append(el('p',{class:'small muted', style:'margin:0'}, 'Confira cada item. Se chegou só uma parte, digite quanto chegou.'));
+  const forn = Object.fromEntries(M.forns.map(f=>[f.id,f]));
+  const lista = el('div',{class:'ent-lista'});
+  M.itens.forEach((it,ix)=>{
+    const pi = E.porItem[it.id], f = forn[M.porItem[it.id].esc];
+    const chip = pi.ok ? el('span',{class:'chip st-aprovada'}, 'Chegou tudo')
+      : pi.ch>0 ? el('span',{class:'chip st-parcial'}, `Chegou ${fmtQ(pi.ch)} de ${fmtQ(pi.q)}`)
+      : el('span',{class:'chip st-pedido'}, 'Falta chegar');
+    lista.append(el('div',{class:'ent-l'+(pi.ok?' ok':pi.ch>0?' parcial':'')},
+      el('div',{class:'ent-desc'}, el('b',{}, `${ix+1}. ${it.descricao||'item'}`),
+        el('div',{class:'small muted'}, [`Comprado: ${fmtQ(pi.q)} ${it.unid||''}`, f ? curto(f.nome) : '', f && f.previsao ? 'previsão '+fmtData(f.previsao) : ''].filter(Boolean).join(' · ')),
+        pi.e && pi.e.porNome ? el('div',{class:'small muted'}, `Confirmado por ${pi.e.porNome} em ${fmtDH(pi.e.em)}`) : null),
+      el('div',{class:'ent-st'}, chip,
+        pode ? el('div',{class:'ent-acoes'},
+          !pi.ok ? el('button',{class:'btn mini ok', onclick:()=>confirmarChegada(id,it,pi.q)}, 'Chegou tudo') : null,
+          el('label',{class:'small ent-qtd'}, 'Chegou ', campoNum(pi.e ? pi.ch : null, v=>confirmarChegada(id,it,v==null?0:v), {k:'ch-'+it.id, fmt:fmtQ, ph:'0'}), ` de ${fmtQ(pi.q)}`)) : null)));
+  });
+  p.append(lista);
+  const notas = Array.isArray(d.notas) ? d.notas : [];
+  const inp = el('input',{type:'file', accept:'application/pdf,image/*', capture:null, multiple:true, hidden:true, onchange:async e=>{ const fs=[...e.target.files]; e.target.value=''; await enviarNota(id,fs); }});
+  p.append(el('div',{class:'anexos-mini notas'},
+    el('div',{class:'barra'}, el('b',{}, 'Nota fiscal ou foto'), el('span',{class:'small muted'}, '(opcional)'), el('span',{class:'esp'}),
+      pode ? [inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ Anexar')] : null),
+    notas.length ? el('ul',{}, notas.map(a=>el('li',{}, '📄', el('a',{class:'link', href:'#', onclick:e=>{e.preventDefault(); abrirAnexo(a);}}, a.nome||'arquivo'),
+        a.porNome ? el('span',{class:'small muted'}, a.porNome) : null,
+        pode ? el('button',{class:'x', title:'Tirar o arquivo', 'aria-label':'Tirar o arquivo', onclick:()=>tirarNota(id,a)},'×') : null)))
+      : el('span',{class:'small muted'}, 'Nenhum arquivo.')));
+  return p;
 }
 function painelAnexos(id,d,M){
   const p = el('section',{class:'painel anexos'}, el('h3',{},'Orçamentos recebidos (PDF)'),
@@ -1391,15 +1666,15 @@ function painelAnexos(id,d,M){
     const lista = Array.isArray(anexos[f.id]) ? anexos[f.id] : [];
     const inp = el('input',{type:'file', accept:'application/pdf,image/*', multiple:true, hidden:true, onchange:async e=>{ await enviarAnexos(id,f,[...e.target.files]); e.target.value=''; }});
     const caixa = el('div',{class:'f'},
-      el('div',{class:'barra'}, el('b',{}, f.nome?curto(f.nome):'Fornecedor'), el('span',{class:'esp'}), inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ Anexar')),
+      el('div',{class:'barra'}, el('b',{}, f.nome?curto(f.nome):'Fornecedor'), el('span',{class:'esp'}), ehCompras() ? [inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ Anexar')] : null),
       lista.length ? el('ul',{}, lista.map(a=>el('li',{}, '📄',
           el('a',{class:'link', href:'#', onclick:e=>{e.preventDefault(); abrirAnexo(a);}}, a.nome||'arquivo'),
-          d.status==='cotando' && /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'') ? el('button',{class:'btn mini', title:'Lê quantidade e preço de cada linha e liga aos itens da cotação', disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>lerAnexo(id,f,a)}, 'Ler preços') : null,
-          el('button',{class:'x', title:'Tirar anexo', 'aria-label':'Tirar anexo', onclick:()=>tirarAnexo(id,f,a)},'×'))))
+          stKey(d)==='cotando' && ehCompras() && /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'') ? el('button',{class:'btn mini', title:'Lê quantidade e preço de cada linha e liga aos itens da cotação', disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>lerAnexo(id,f,a)}, 'Ler preços') : null,
+          ehCompras() ? el('button',{class:'x', title:'Tirar anexo', 'aria-label':'Tirar anexo', onclick:()=>tirarAnexo(id,f,a)},'×') : null)))
         : el('span',{class:'small muted'}, 'Nenhum arquivo.'));
-    caixa.addEventListener('dragover', e=>{ e.preventDefault(); caixa.classList.add('solta'); });
+    if (ehCompras()) caixa.addEventListener('dragover', e=>{ e.preventDefault(); caixa.classList.add('solta'); });
     caixa.addEventListener('dragleave', ()=>caixa.classList.remove('solta'));
-    caixa.addEventListener('drop', e=>{ e.preventDefault(); caixa.classList.remove('solta'); const fs=[...(e.dataTransfer&&e.dataTransfer.files||[])]; if(fs.length) enviarAnexos(id,f,fs); else toast('Solte um arquivo PDF ou imagem.'); });
+    if (ehCompras()) caixa.addEventListener('drop', e=>{ e.preventDefault(); caixa.classList.remove('solta'); const fs=[...(e.dataTransfer&&e.dataTransfer.files||[])]; if(fs.length) enviarAnexos(id,f,fs); else toast('Solte um arquivo PDF ou imagem.'); });
     p.append(caixa);
   }
   return p;
@@ -1810,8 +2085,8 @@ function painelLinks(id,d,M){
   if (lista && lista.erro==='falta-tabela'){ p.append(el('div',{class:'aviso'}, 'Falta criar a parte de links no banco: rode o arquivo supabase/fornecedor.sql no SQL Editor do Supabase.')); return p; }
   if (lista && lista.erro){ p.append(el('div',{class:'aviso'}, 'Não foi possível ler os links: '+lista.erro)); return p; }
   if (!lista){ p.append(el('p',{class:'muted'},'Carregando…')); return p; }
-  const aberto = d.status==='cotando';
-  p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, aberto
+  const aberto = stKey(d)==='cotando' && ehCompras();
+  p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, stKey(d)==='cotando'
     ? 'O fornecedor abre no celular, digita preço, marca, frete, pagamento e prazo, e cai direto na coluna dele. Ele não vê os outros preços.'
     : 'Os links param de aceitar preço quando a cotação sai de "Em cotação".'));
   const agora = Date.now();
@@ -1842,24 +2117,60 @@ function painelLinks(id,d,M){
 }
 
 /* ---------- ações ---------- */
+/* ---------- ações das etapas ---------- */
+const listaNomes = fs => fs.map(f=>curto(f.nome)||'fornecedor').join(', ');
 function enviarAprovacao(id,d,M){
   if (!M.itens.length){ toast('Lance pelo menos um item.'); return; }
   if (M.semPreco){ toast(`Falta preço em ${M.semPreco} ${M.semPreco>1?'itens':'item'}.`); return; }
   S.editando=false;
   const esc = {}; for (const it of M.itens) esc[it.id]=M.porItem[it.id].esc;
-  salvar(id,{status:'aprovacao', escolha:esc, aprovacoes:{departamento:null, diretoria:null}}, 'Enviou para aprovação (R$ '+fmtR(M.totalEsc)+')');
+  const oid = obraDaCotacao(d);        // grava a obra: o banco usa para o engenheiro só confirmar a obra dele
+  mudarEtapa(id, 'aprovacao', 'Enviou a cotação para a diretoria aprovar (R$ '+fmtR(M.totalEsc)+')', Object.assign({escolha:esc}, oid ? {obraId:oid} : {}));
 }
-function aprovar(id,k,rot){
-  const d = S.docs.get(id); if(!d) return;
-  const ap = Object.assign({}, d.aprovacoes||{}); ap[k] = Object.assign({em:new Date().toISOString()}, quem());
-  const todas = PAPEIS.every(([kk])=>ap[kk] && ap[kk].em);
-  salvar(id, Object.assign({aprovacoes:{[k]:ap[k]}}, todas?{status:'aprovada'}:{}), `Aprovou (${rot})`);
+function aprovarCotacao(id,d,M){ mudarEtapa(id, 'aprovada', 'Aprovou a cotação (R$ '+fmtR(M.totalEsc)+')'); }
+function aprovarOC(id,d,M){ mudarEtapa(id, 'oc_aprovada', 'Aprovou a OC ('+usadosDe(M).map(f=>numOC(f)).filter(Boolean).join(', ')+')'); }
+function devolver(id, oc, motivo){
+  mudarEtapa(id, oc ? 'oc' : 'cotando', (oc ? 'Devolveu a OC para Compras: ' : 'Devolveu a cotação para Compras: ')+motivo, {motivo});
 }
-function reabrir(id,texto){ salvar(id,{status:'cotando', aprovacoes:{departamento:null, diretoria:null}}, texto); }
+function enviarOC(id,d,M){
+  const us = usadosDe(M);
+  if (!us.length){ toast('Nenhum fornecedor escolhido.'); return; }
+  const semN = us.filter(f=>!String(numOC(f)).trim());
+  if (semN.length){ toast('Falta o nº da OC de '+listaNomes(semN)+'.'); return; }
+  const semPdf = us.filter(f=>!(Array.isArray(f.ocAnexos) && f.ocAnexos.length));
+  if (semPdf.length){ toast('Falta o PDF da OC de '+listaNomes(semPdf)+'.'); return; }
+  const oid = d.obraId ? null : obraDaCotacao(d);
+  mudarEtapa(id, 'oc_aprovacao', 'Enviou a OC para a diretoria aprovar (OC '+us.map(f=>numOC(f)).join(', ')+')', oid ? {obraId:oid} : {});
+}
 function marcarPedido(id,d,M){
-  const falta = M.forns.filter(f=>M.porForn[f.id].escItens && !f.pedido);
-  if (falta.length){ toast('Falta o nº do pedido de '+falta.map(f=>curto(f.nome)).join(', ')+'.'); return; }
-  salvar(id,{status:'pedido'}, 'Marcou pedido feito');
+  const us = usadosDe(M);
+  const semPrev = us.filter(f=>!f.previsao);
+  if (semPrev.length){ toast('Falta a previsão de entrega de '+listaNomes(semPrev)+'.'); return; }
+  const semData = us.filter(f=>!f.pedidoEm);
+  if (semData.length) salvar(id, {fornecedores:Object.fromEntries(semData.map(f=>[f.id,{pedidoEm:hoje()}]))});   // sem data = hoje
+  const prev = us.map(f=>f.previsao).sort();
+  mudarEtapa(id, 'pedido', 'Fez o pedido ao fornecedor (previsão de entrega '+fmtData(prev[prev.length-1])+')');
+}
+/* chegada: grava a quantidade que chegou; o banco calcula se ficou parcial ou concluída */
+function textoChegada(d, novas){
+  const M = modelo(Object.assign({}, d, {entregas:Object.assign({}, d.entregas||{}, novas)}));
+  const E = entregaDe(Object.assign({}, d, {entregas:Object.assign({}, d.entregas||{}, novas)}), M);
+  return E.completa ? ' Tudo chegou: compra concluída.' : '';
+}
+function confirmarChegada(id, it, qtd){
+  const d = S.docs.get(id); if (!d) return;
+  if (!(qtd>=0)){ toast('Digite quanto chegou (0 ou mais).'); return; }
+  const q = Number(it.quant)||0;
+  if (qtd > q) toast(`Atenção: ${fmtQ(qtd)} é mais do que foi comprado (${fmtQ(q)}).`);
+  const novo = {[it.id]: Object.assign({qtd, em:new Date().toISOString()}, quem())};
+  const txt = qtd>=q ? `Chegou tudo de ${it.descricao||'item'} (${fmtQ(q)} ${it.unid||''})` : `Chegou ${fmtQ(qtd)} de ${fmtQ(q)} ${it.unid||''} de ${it.descricao||'item'}`;
+  salvar(id, {entregas:novo}, txt + textoChegada(d, novo));
+}
+function confirmarTudo(id,d,M){
+  const E = entregaDe(d, M), agora = new Date().toISOString(), novas = {};
+  for (const it of M.itens) if (!E.porItem[it.id].ok) novas[it.id] = Object.assign({qtd:Number(it.quant)||0, em:agora}, quem());
+  if (!Object.keys(novas).length) return;
+  salvar(id, {entregas:novas}, `Confirmou que chegou tudo (${Object.keys(novas).length} ${Object.keys(novas).length>1?'itens':'item'}).` + textoChegada(d, novas));
 }
 async function excluir(id){
   const {data:arqs} = await sb.storage.from('anexos').list(id, {limit:1000});
@@ -1874,24 +2185,58 @@ async function excluir(id){
   if (error){ toast(msgErro(error)); return; }
   S.docs.delete(id); S.confirmarExcluir=false; location.hash=''; toast('Cotação apagada.');
 }
-async function enviarAnexos(id,f,arquivos){
-  const ok = arquivos.filter(a=>/pdf|image\//i.test(a.type) || /\.(pdf|png|jpe?g|webp)$/i.test(a.name));
+/* sobe arquivos para a pasta "anexos" (<cotação>/<pasta>/<arquivo>) e devolve a lista para gravar no documento */
+async function subirArquivos(id, pasta, arquivos){
+  const ok = arquivos.filter(a=>/pdf|image\//i.test(a.type) || /\.(pdf|png|jpe?g|webp|heic)$/i.test(a.name));
   if (!ok.length){ toast('Só PDF ou imagem.'); return []; }
   const novos = [];
   for (const file of ok){
     if (file.size > 32*1024*1024){ toast(`${file.name} passa de 32 MB.`); continue; }
     toast('Enviando '+file.name+'…');
     const seguro = file.name.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').slice(-80);
-    const caminho = `${id}/${f.id}/${Date.now()}-${seguro}`;
+    const caminho = `${id}/${pasta}/${Date.now()}-${seguro}`;
     const {error} = await sb.storage.from('anexos').upload(caminho, file, {contentType: file.type || 'application/pdf', upsert:false});
     if (error){ toast('Não foi possível anexar '+file.name+': '+error.message); continue; }
     novos.push({caminho, nome:file.name, tam:file.size});
   }
+  return novos;
+}
+async function enviarAnexos(id,f,arquivos){
+  if (!ehCompras()){ toast('Só Compras anexa orçamentos.'); return []; }
+  const novos = await subirArquivos(id, f.id, arquivos);
   if (!novos.length) return [];
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
   await salvar(id,{anexos:{[f.id]: atual.concat(novos)}}, `Anexou ${novos.map(n=>n.nome).join(', ')} (${curto(f.nome)})`);
   toast(novos.length>1 ? `${novos.length} arquivos anexados.` : 'Anexado.');
   return novos;   // quem chamou pode ler o anexo novo na hora (ver carregarNaColuna)
+}
+async function enviarPdfOC(id,f,arquivos){
+  const novos = await subirArquivos(id, 'oc-'+f.id, arquivos);
+  if (!novos.length) return;
+  const d = S.docs.get(id)||{}; const ff = (d.fornecedores||{})[f.id]||{};
+  const atual = Array.isArray(ff.ocAnexos) ? ff.ocAnexos : [];
+  await salvar(id,{fornecedores:{[f.id]:{ocAnexos: atual.concat(novos)}}}, `Anexou o PDF da OC de ${curto(f.nome)}: ${novos.map(n=>n.nome).join(', ')}`);
+  toast('PDF da OC anexado.');
+}
+async function tirarPdfOC(id,f,a){
+  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
+  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  const d = S.docs.get(id)||{}; const ff = (d.fornecedores||{})[f.id]||{};
+  const atual = Array.isArray(ff.ocAnexos) ? ff.ocAnexos : [];
+  salvar(id,{fornecedores:{[f.id]:{ocAnexos: atual.filter(x=>x.caminho!==a.caminho)}}}, `Tirou o PDF da OC ${a.nome}`);
+}
+async function enviarNota(id, arquivos){
+  const novos = (await subirArquivos(id, 'notas', arquivos)).map(n=>Object.assign(n, {em:new Date().toISOString(), porNome:quem().porNome}));
+  if (!novos.length) return;
+  const d = S.docs.get(id)||{}; const atual = Array.isArray(d.notas) ? d.notas : [];
+  await salvar(id,{notas: atual.concat(novos)}, `Anexou nota fiscal ou foto: ${novos.map(n=>n.nome).join(', ')}`);
+  toast('Arquivo anexado.');
+}
+async function tirarNota(id, a){
+  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
+  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  const d = S.docs.get(id)||{}; const atual = Array.isArray(d.notas) ? d.notas : [];
+  salvar(id,{notas: atual.filter(x=>x.caminho!==a.caminho)}, `Tirou o arquivo ${a.nome}`);
 }
 async function abrirAnexo(a){
   const janela = window.open('', '_blank');
@@ -1931,7 +2276,7 @@ function montarPDF(d,M,fs){
   pdf.setTextColor(...TINTA); pdf.setFontSize(14); pdf.text(`Mapa de Cotação nº ${d.numero}`, m+21, m+4.8);
   pdf.setFont('helvetica','normal'); pdf.setFontSize(8); pdf.setTextColor(...CINZA);
   pdf.text([d.assunto, d.empresa, d.obra].filter(Boolean).join('   ·   '), m+21, m+9, {maxWidth:170});
-  const st = (STATUS[d.status]||STATUS.cotando).label;
+  const st = stDe(d).label;
   pdf.text(`Data: ${fmtData(d.data)}    Situação: ${st}`, W-m, m+4.8, {align:'right'});
   if (d.comprador) pdf.text(`Comprador(a): ${d.comprador}`, W-m, m+9, {align:'right'});
 
@@ -1966,8 +2311,8 @@ function montarPDF(d,M,fs){
   body.push([rot('TOTAL'), {content: M.itensOrc ? 'R$ '+fmtR(M.totalOrc)+(M.itensOrc<M.itens.length?`\n(${M.itensOrc} de ${M.itens.length} itens)`:'') : '—', colSpan:2, styles:{halign:'right', fontStyle:'bold', fontSize:fs+1, fillColor:ZR3_F, textColor:CINZA}},
     ...M.forns.map(f=>{ const pf=M.porForn[f.id], b=M.melhor===f.id&&nF>1;
     return {content:'R$ '+fmtR(pf.total)+(pf.completo||!M.itens.length?'':`\n(cotou ${pf.cot} de ${M.itens.length})`), colSpan:2, styles:{halign:'right', fontStyle:'bold', fontSize:fs+1, fillColor:b?VERDE_F:[255,255,255], textColor:b?VERDE:TINTA}}; })]);
-  for (const [k,t] of [['pagamento','Pagamento'],['entrega','Entrega'], M.forns.some(f=>f.validade) ? ['validade','Validade'] : null, ['contato','Contato'],['pedido','Nº do pedido']].filter(Boolean))
-    body.push([rot(t), zr3Vazio(), ...M.forns.map(f=>({content:f[k]||'—', colSpan:2, styles:{halign:'center', fillColor:FUNDO}}))]);
+  for (const [k,t] of [['pagamento','Pagamento'],['entrega','Entrega'], M.forns.some(f=>f.validade) ? ['validade','Validade'] : null, ['contato','Contato'],['oc','Nº da OC']].filter(Boolean))
+    body.push([rot(t), zr3Vazio(), ...M.forns.map(f=>({content:(k==='oc' ? numOC(f) : f[k])||'—', colSpan:2, styles:{halign:'center', fillColor:FUNDO}}))]);
 
   pdf.autoTable({
     startY: m+13, head, body, theme:'grid', margin:{left:m, right:m, bottom:6},
@@ -1991,9 +2336,9 @@ function montarPDF(d,M,fs){
   if (ex.length){ y += fs*0.5; pdf.text(ex.join('    ·    '), m, y); }
   if (d.observacoes){ y += fs*0.5; const ls = pdf.splitTextToSize('Observações: '+d.observacoes, 281); pdf.text(ls.slice(0,3), m, y); y += (Math.min(ls.length,3)-1)*fs*0.42; }
   y += 4;
-  const ap = d.aprovacoes||{}; const bw=90, bh=12;
-  PAPEIS.forEach(([k,rt],i)=>{
-    const x = m + i*(bw+6), a = ap[k];
+  const bw=90, bh=12;
+  [['Aprovação da cotação · Diretoria', aprovCot(d)], ['Aprovação da OC · Diretoria', aprovOC(d)]].forEach(([rt,a],i)=>{
+    const x = m + i*(bw+6);
     pdf.setDrawColor(...(a&&a.em?VERDE:[183,192,209])); pdf.setLineWidth(0.3); pdf.rect(x,y,bw,bh);
     pdf.setFontSize(6.5); pdf.setTextColor(...CINZA); pdf.text(rt.toUpperCase(), x+2, y+3.5);
     pdf.setFontSize(9); pdf.setTextColor(...(a&&a.em?VERDE:CINZA)); pdf.setFont('helvetica', a&&a.em?'bold':'normal');
@@ -2032,12 +2377,13 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
-  const nome = (u.user_metadata && u.user_metadata.nome) || '';
+  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
   const mudou = !S.me || S.me.id!==u.id;
+  if (mudou){ S.papel = undefined; S.papelNome = ''; S.cargo = ''; S.obraId = null; S.filtroMexido = false; }
+  const nome = S.papelNome || (u.user_metadata && u.user_metadata.nome) || '';
   S.me = {id:u.id, email:u.email, nome};
-  S.pedirNome = !nome;
-  if (mudou){ carregar(); ouvir(); lerOrcamentos(); lerConfig(); }
+  S.pedirNome = !!papel() && !nome;      // só pede o nome depois de ler a equipe (que já pode ter o nome); sem papel, só olha
+  if (mudou){ carregar(); ouvir(); lerOrcamentos(); lerConfig(); lerPapel(); }
   render();
 }
 
