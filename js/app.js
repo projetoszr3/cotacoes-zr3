@@ -542,7 +542,7 @@ function viewLista(){
     el('span',{class:'esp'}),
     el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder: !pode('precos') ? 'Buscar nº, obra ou material' : 'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
-    podeMexer() ? botaoDrive() : null,
+    podeMexer() ? botaoDrive() : null, driveNotaDev(),
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras') : null,
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU') : null,
     pode('equipe') ? el('button',{class:'btn', onclick:()=>{S.equipeAberta=!S.equipeAberta; if(S.equipeAberta) lerEquipe(); render();}}, S.equipeAberta?'Fechar equipe e obras':'Equipe e obras') : null,
@@ -775,7 +775,7 @@ async function confirmarOrc(nome){
 /* ---------- NOVA COTAÇÃO: 1) obra  2) PDF do mapa do UAU  (ou, sem PDF, preencher na mão) ----------
    Estado só desta tela, fora do S. fase: 'escolher' | 'lendo' (lendo ou gravando) | 'aviso' (obra diferente) | 'erro' */
 const NOVA = {obra:null, fase:'escolher', msg:'', arq:'', pend:null, manual:false, campos:{}};
-function novaReset(){ NOVA.fase='escolher'; NOVA.msg=''; NOVA.arq=''; NOVA.pend=null; }
+function novaReset(){ NOVA.fase='escolher'; NOVA.msg=''; NOVA.arq=''; NOVA.pend=null; NOVA.origem=null; }
 function formNova(){
   const orcs = obrasAtivas(), carregando = obrasCarregando(), precisaObra = orcs.length > 0;
   if (NOVA.obra && !orcs.some(o=>o.obra_id===NOVA.obra)) NOVA.obra = null;
@@ -796,13 +796,14 @@ function formNova(){
   const passo2 = el('div',{class:'passo'+(podePdf?'':' bloq')},
     el('div',{class:'passo-tit'}, el('span',{class:'n'},'2'), 'Escolha o PDF do mapa de cotação do UAU'),
     el('div',{class:'solta-pdf'}, inp,
-      el('button',{type:'button', class:'btn pri', disabled:!podePdf, onclick:escolherPdf}, 'Escolher o PDF'),
+      el('button',{type:'button', class:'btn pri', disabled:!podePdf, onclick:escolherPdf}, driveLigado() && NOVA.obra ? 'Escolher do computador' : 'Escolher o PDF'),
       el('span',{class:'muted'}, 'ou arraste o PDF para cá'),
       !podePdf && !ocupado ? el('span',{class:'small muted'}, '· '+porQueNao()) : null),
     el('p',{class:'small muted', style:'margin:0'},
       drive ? [el('a',{class:'link', href:drive, target:'_blank', rel:'noopener'},'Abrir o Drive de compras'), ' · '] : null,
       'Se o Drive estiver no computador, a pasta aparece como disco G:.'),
-    el('p',{class:'small muted', style:'margin:0'}, 'Nº, data, comprador, material, empresa, obra e itens vêm do mapa. Não precisa digitar.'));
+    el('p',{class:'small muted', style:'margin:0'}, 'Nº, data, comprador, material, empresa, obra e itens vêm do mapa. Não precisa digitar.'),
+    podePdf || ocupado ? driveListaNova() : null);   // mapas da obra no Google Drive (js/drive.js)
 
   let estado = null;
   if (NOVA.fase==='lendo') estado = el('div',{class:'nova-estado', role:'status'}, el('span',{class:'gira', 'aria-hidden':'true'}), NOVA.msg || 'Lendo o mapa…', NOVA.arq ? el('span',{class:'small'}, NOVA.arq) : null);
@@ -963,7 +964,7 @@ function painelEquipe(){
           if (ok){ ADM.nova = {usuario:'', nome:'', cargo:'', papel:'obra', obra:''}; render(); } }}, 'Dar acesso')),
       el('p',{class:'small muted', style:'margin:0'}, 'O usuário tem de existir no Supabase (e-mail usuario@'+DOMINIO_USUARIO+'). Se a pessoa já tiver acesso, os dados dela são trocados pelos novos.')));
   }
-  p.append(bo, be);
+  p.append(bo, be, driveBlocoDev());   // Drive: estado e cópia dos arquivos antigos (js/drive.js)
   return p;
 }
 
@@ -1014,6 +1015,7 @@ function viewDetalhe(id){
     if (d.comprador) meta.append(el('span',{},'Comprador(a) ', el('b',{},d.comprador)));
     if (d.empresa) meta.append(el('span',{}, el('b',{},d.empresa)));
     if (d.obra) meta.append(el('span',{},'Obra ', el('b',{},d.obra)));
+    const mp = linkMapaPdf(d); if (mp) meta.append(mp);   // PDF do mapa guardado no Drive
   }
   out.push(el('section',{class:'cab'},
     el('div',{class:'titulo'},
@@ -1052,7 +1054,7 @@ function viewDetalhe(id){
       el('ul',{class:'hist', style:'margin-top:10px'}, hist.map(h=>el('li',{}, el('time',{}, fmtDH(h.em)), el('span',{}, (h.porNome||'Alguém da equipe')+': '+h.texto))))))));
 
   if (podeMexer()) out.push(S.confirmarExcluir
-    ? el('div',{class:'confirma'}, el('span',{},`Apagar a cotação nº ${d.numero} de vez, com os PDFs anexados?`),
+    ? el('div',{class:'confirma'}, el('span',{},`Apagar a cotação nº ${d.numero} de vez, com os PDFs anexados?`+(driveTemArquivos(d) ? ' (Os arquivos do Google Drive continuam na pasta da obra.)' : '')),
         el('button',{class:'btn perigo', onclick:()=>excluir(id)},'Sim, apagar'),
         el('button',{class:'btn', onclick:()=>{S.confirmarExcluir=false; render();}},'Cancelar'))
     : el('div',{}, el('button',{class:'link', style:'color:var(--bad)', onclick:()=>{S.confirmarExcluir=true; render();}}, 'Excluir esta cotação')));
@@ -1280,6 +1282,7 @@ function carregarOrcamentoFornecedor(id, f){
   if (!aceitaFornecedor(d)){ toast('Esta cotação não aceita mais orçamento novo.'); return; }
   if (S.leitura && S.leitura.fase==='lendo'){ toast('Espere terminar a leitura que está em andamento.'); return; }
   const forn = Object.assign({}, fo, {id:fid});
+  if (driveLigado()){ driveEscolherOrcamento(id, forn); return; }   // pasta "2 Orçamentos" da obra no Drive + computador (js/drive.js)
   const inp = el('input',{type:'file', accept:ACEITA_ORC, hidden:true});
   inp.addEventListener('change', ()=>{ const fs=[...(inp.files||[])]; inp.remove(); if (fs.length) carregarNaColuna(id, forn, fs); });
   document.body.append(inp);   // no corpo da página: o mapa se redesenha e não pode levar o seletor junto
@@ -1332,7 +1335,7 @@ function nomeComCarregar(id, d, f, nome, comMais){
 }
 
 /* ---- arquivos do orçamento de cada fornecedor (📎 no cabeçalho; no celular, lista embaixo dos cartões) ---- */
-const anexosDe = (d, fid) => { const l = (d.anexos||{})[fid]; return Array.isArray(l) ? l.filter(a=>a && a.caminho) : []; };
+const anexosDe = (d, fid) => { const l = (d.anexos||{})[fid]; return Array.isArray(l) ? l.filter(a=>a && (a.caminho || a.driveId)) : []; };
 const daPraLer = a => /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'');
 /* lista de arquivos: abrir sempre; "Ler preços" e × só enquanto a cotação aceita mudanças */
 function listaAnexosForn(id, d, f){
@@ -1965,10 +1968,11 @@ function assuntoDosItens(itens){
   return top.length ? top.join(', ') + (cont.size>3 ? ' e outros' : '') : 'Importada do UAU';
 }
 /* Entrada única para criar pelo mapa: recebe o PDF como File (seletor ou arrastar) ou Blob + nome
-   (no futuro, o arquivo baixado pelo botão "Buscar no Drive"). Lê, confere e cria. */
-async function novaPorPdf(blob, nome){
+   (o PDF baixado da pasta "1 Mapas de cotação" do Drive, origem = {drive}). Lê, confere e cria. */
+async function novaPorPdf(blob, nome, origem){
   if (NOVA.fase==='lendo') return;
   nome = nome || blob.name || 'mapa.pdf';
+  NOVA.origem = origem || {arquivo: blob};   // de onde veio o PDF: {drive: arquivo do Drive} ou {arquivo: File do computador}
   const falha = msg => { NOVA.fase='erro'; NOVA.msg=msg; NOVA.pend=null; render(); };
   if (!/pdf/i.test(blob.type||'') && !/\.pdf$/i.test(nome)) return falha(`"${nome}" não é PDF. Escolha o PDF do mapa de cotação do UAU.`);
   NOVA.fase='lendo'; NOVA.msg='Lendo o mapa…'; NOVA.arq=nome; NOVA.pend=null; render();
@@ -1994,6 +1998,7 @@ function abrirSeJaExiste(numero){
 /* Grava a cotação com os dados do mapa (sempre a obra do PDF). outraObra = nome da obra escolhida, quando era diferente. */
 async function gravarDeMapa(m, nome, outraObra){
   if (abrirSeJaExiste(m.numero)) return;
+  const origem = NOVA.origem;
   NOVA.fase='lendo'; NOVA.msg='Criando a cotação…'; render();
   try {
     const id = novoId('c'), agora = new Date().toISOString();
@@ -2004,6 +2009,8 @@ async function gravarDeMapa(m, nome, outraObra){
     const doc = { numero: m.numero, data: m.data || hoje(), comprador: m.comprador || ((S.me&&S.me.nome)||''), assunto: assuntoDosItens(m.itens),
       empresa: m.empresa, obra: m.obra, observacoes:'', status:'cotando', itens, fornecedores:forn, precos, escolha:{}, aprovacoes:{}, anexos:{},
       criadoPor:quem().por, criadoEm:agora, atualizadoEm:agora, historico:[Object.assign({em:agora, texto:log}, quem())] };
+    const mapaPdf = await driveMapaDaNova(m, origem, obraDaCotacao({obra:m.obra, empresa:m.empresa}) || NOVA.obra);   // PDF do mapa no Drive (null = sem Drive)
+    if (mapaPdf) doc.mapaPdf = mapaPdf;
     const {error} = await sb.from('cotacoes').insert({id, doc});
     if (error){ NOVA.fase='erro'; NOVA.msg=msgErro(error); render(); return; }
     S.docs.set(id, doc); novaReset(); S.novaAberta=false; location.hash='cot-'+id;
@@ -2100,13 +2107,12 @@ async function lerPdfFornecedor(blob, passo){
 }
 async function lerAnexo(id, f, a){
   const tk = novoId('l');
-  S.leitura = {tk, id, fid:f.id, arquivo:a.nome, fase:'lendo', msg:'Baixando o arquivo…'};
+  S.leitura = {tk, id, fid:f.id, arquivo:a.nomeOriginal||a.nome, fase:'lendo', msg:'Baixando o arquivo…'};
   render(); setTimeout(()=>{ const s=document.getElementById('leitura'); if(s) s.scrollIntoView({behavior:'smooth', block:'start'}); }, 50);
   const vivo = () => S.leitura && S.leitura.tk===tk;
   const passo = msg => { if (vivo()){ S.leitura.msg = msg; agendar(); } };
   try {
-    const {data:blob, error} = await sb.storage.from('anexos').download(a.caminho);
-    if (error || !blob) throw new Error((error && error.message) || 'arquivo não veio');
+    const blob = await baixarArquivo(a);   // Drive (js/drive.js) ou, se antigo, Supabase
     const r = await lerPdfFornecedor(blob, passo);
     if (!vivo()) return;
     if (!r.linhas.length){ Object.assign(S.leitura, {fase:'erro', msg:'Não achei linhas de produto com quantidade, preço e total neste arquivo. Lance os preços à mão em "Editar preços e itens".'}); render(); return; }
@@ -2379,13 +2385,14 @@ async function excluir(id){
   S.docs.delete(id); S.confirmarExcluir=false; location.hash=''; toast('Cotação apagada.');
 }
 /* sobe arquivos para a pasta "anexos" (<cotação>/<pasta>/<arquivo>) e devolve a lista para gravar no documento */
-async function subirArquivos(id, pasta, arquivos){
+async function subirArquivos(id, pasta, arquivos, info){
   const ok = arquivos.filter(a=>/pdf|image\//i.test(a.type) || /\.(pdf|png|jpe?g|webp|heic)$/i.test(a.name));
   if (!ok.length){ toast('Só PDF ou imagem.'); return []; }
   const novos = [];
   for (const file of ok){
     if (file.size > 32*1024*1024){ toast(`${file.name} passa de 32 MB.`); continue; }
     toast('Enviando '+file.name+'…');
+    if (info && await driveLigadoAgora()){ const r = await driveSubir(id, file, info); if (r){ novos.push(r); continue; } }   // Google Drive (js/drive.js)
     const seguro = file.name.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').slice(-80);
     const caminho = `${id}/${pasta}/${Date.now()}-${seguro}`;
     const {error} = await sb.storage.from('anexos').upload(caminho, file, {contentType: file.type || 'application/pdf', upsert:false});
@@ -2396,7 +2403,7 @@ async function subirArquivos(id, pasta, arquivos){
 }
 async function enviarAnexos(id,f,arquivos){
   if (!pode('montar')){ toast('O seu acesso não anexa orçamentos.'); return []; }
-  const novos = await subirArquivos(id, f.id, arquivos);
+  const novos = await subirArquivos(id, f.id, arquivos, {tipo:'orcamento', fid:f.id});
   if (!novos.length) return [];
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
   await salvar(id,{anexos:{[f.id]: atual.concat(novos)}}, `Anexou ${novos.map(n=>n.nome).join(', ')} (${curto(f.nome)})`);
@@ -2404,7 +2411,7 @@ async function enviarAnexos(id,f,arquivos){
   return novos;   // quem chamou pode ler o anexo novo na hora (ver carregarNaColuna)
 }
 async function enviarPdfOC(id,f,arquivos){
-  const novos = await subirArquivos(id, 'oc-'+f.id, arquivos);
+  const novos = await subirArquivos(id, 'oc-'+f.id, arquivos, {tipo:'oc', fid:f.id});
   if (!novos.length) return;
   const d = S.docs.get(id)||{}; const ff = (d.fornecedores||{})[f.id]||{};
   const atual = Array.isArray(ff.ocAnexos) ? ff.ocAnexos : [];
@@ -2412,36 +2419,41 @@ async function enviarPdfOC(id,f,arquivos){
   toast('PDF da OC anexado.');
 }
 async function tirarPdfOC(id,f,a){
-  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
-  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  if (!(await tirarDoArmazem(a))) return;
   const d = S.docs.get(id)||{}; const ff = (d.fornecedores||{})[f.id]||{};
   const atual = Array.isArray(ff.ocAnexos) ? ff.ocAnexos : [];
-  salvar(id,{fornecedores:{[f.id]:{ocAnexos: atual.filter(x=>x.caminho!==a.caminho)}}}, `Tirou o PDF da OC ${a.nome}`);
+  salvar(id,{fornecedores:{[f.id]:{ocAnexos: atual.filter(x=>chaveAnx(x)!==chaveAnx(a))}}}, `Tirou o PDF da OC ${a.nome}`);
 }
 async function enviarNota(id, arquivos){
-  const novos = (await subirArquivos(id, 'notas', arquivos)).map(n=>Object.assign(n, {em:new Date().toISOString(), porNome:quem().porNome}));
+  const novos = (await subirArquivos(id, 'notas', arquivos, {tipo:'nota'})).map(n=>Object.assign(n, {em:new Date().toISOString(), porNome:quem().porNome}));
   if (!novos.length) return;
   const d = S.docs.get(id)||{}; const atual = Array.isArray(d.notas) ? d.notas : [];
   await salvar(id,{notas: atual.concat(novos)}, `Anexou nota fiscal ou foto: ${novos.map(n=>n.nome).join(', ')}`);
   toast('Arquivo anexado.');
 }
 async function tirarNota(id, a){
-  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
-  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  if (!(await tirarDoArmazem(a))) return;
   const d = S.docs.get(id)||{}; const atual = Array.isArray(d.notas) ? d.notas : [];
-  salvar(id,{notas: atual.filter(x=>x.caminho!==a.caminho)}, `Tirou o arquivo ${a.nome}`);
+  salvar(id,{notas: atual.filter(x=>chaveAnx(x)!==chaveAnx(a))}, `Tirou o arquivo ${a.nome}`);
+}
+/* tira o arquivo do armazém: o do Drive fica na pasta (só sai da cotação); o antigo sai do Supabase */
+async function tirarDoArmazem(a){
+  if (ehDrive(a)){ setTimeout(()=>toast('Saiu da cotação. O arquivo continua na pasta do Google Drive.'), 600); return true; }
+  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
+  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return false; }
+  return true;
 }
 async function abrirAnexo(a){
+  if (ehDrive(a)) return driveAbrir(a);   // js/drive.js
   const janela = window.open('', '_blank');
   const {data, error} = await sb.storage.from('anexos').createSignedUrl(a.caminho, 600);
   if (error || !data){ if(janela) janela.close(); toast('Não foi possível abrir o arquivo: '+((error&&error.message)||'')); return; }
   if (janela) janela.location.href = data.signedUrl; else location.href = data.signedUrl;
 }
 async function tirarAnexo(id,f,a){
-  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
-  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  if (!(await tirarDoArmazem(a))) return;
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
-  const resto = atual.filter(x=>x.caminho!==a.caminho);
+  const resto = atual.filter(x=>chaveAnx(x)!==chaveAnx(a));
   if (!resto.length && S.anxForn && S.anxForn.fid===f.id) S.anxForn = null;
   await salvar(id,{anexos:{[f.id]: resto}}, `Tirou o anexo ${a.nome}`);
 }
@@ -2466,7 +2478,7 @@ function barraRecarregar(id, d, M){
   const inp = el('input',{type:'file', accept:'application/pdf,.pdf', hidden:true, onchange:e=>{ const fl=e.target.files[0]; e.target.value=''; if (fl) lerRevMapa(id, fl); }});
   const bMapa = el('button',{class:'btn mini', disabled: ocupado ? true : null,
     title:'Escolha o PDF novo do "Mapa de Cotação" do UAU, ou arraste o PDF para este botão. Mostra o que mudou antes de gravar.',
-    onclick:()=>inp.click()}, ocupado && R.fase==='lendo' ? 'Lendo o mapa…' : '↻ Recarregar mapa de cotação');
+    onclick:()=>driveLigado() ? driveEscolherMapaRev(id) : inp.click()}, ocupado && R.fase==='lendo' ? 'Lendo o mapa…' : '↻ Recarregar mapa de cotação');
   bMapa.addEventListener('dragover', e=>{ e.preventDefault(); bMapa.classList.add('solta'); });
   bMapa.addEventListener('dragleave', ()=>bMapa.classList.remove('solta'));
   bMapa.addEventListener('drop', e=>{ e.preventDefault(); bMapa.classList.remove('solta'); const fl = (e.dataTransfer && e.dataTransfer.files || [])[0]; if (fl) lerRevMapa(id, fl); else toast('Solte o PDF do mapa do UAU.'); });
@@ -2479,9 +2491,9 @@ function barraRecarregar(id, d, M){
   return el('div',{class:'recarregar'}, inp, bMapa, el('span',{class:'pop-ancora'}, bForn, lista));
 }
 
-async function lerRevMapa(id, file){
+async function lerRevMapa(id, file, origem){
   const tk = novoId('r');
-  S.revMapa = {tk, id, fase:'lendo', arquivo:file.name, file, todos:false};
+  S.revMapa = {tk, id, fase:'lendo', arquivo:file.name, file, todos:false, origem:origem||null};   // origem.drive = arquivo do Drive
   S.revForn = null; S.revVer = null;
   render(); setTimeout(()=>{ const s=document.getElementById('rev-mapa'); if (s) s.scrollIntoView({behavior:'smooth', block:'nearest'}); }, 50);
   const vivo = () => S.revMapa && S.revMapa.tk===tk;
@@ -2619,8 +2631,8 @@ async function gravarRevMapa(id){
   R.fase = 'gravando'; render();
   const n = nRevMapa(d) + 1;
   // PDF da revisão: mesma pasta "anexos" do Storage, em <cotação>/mapa/ (o Excluir da cotação já apaga essa pasta)
-  let pdf = null;
-  try {
+  let pdf = await driveGuardarMapaRev(id, d, R, n);   // Google Drive (js/drive.js); null = sem Drive ou falhou: Supabase, como antes
+  if (!pdf) try {
     const seguro = R.arquivo.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').slice(-80);
     const caminho = `${id}/mapa/${Date.now()}-rev${n}-${seguro}`;
     const {error} = await sb.storage.from('anexos').upload(caminho, R.file, {contentType:'application/pdf', upsert:false});
@@ -2681,7 +2693,7 @@ function seloRevMapa(id, d){
         (r.quant||[]).map(x=>el('li',{}, item(x), `: qtd ${fmtQ(x.de)} → ${fmtQ(x.para)}`)),
         (r.outros||[]).map(x=>el('li',{}, x.itemId ? `${x.insumo||'item'}: ${x.campo==='unid'?'unidade':'descrição'} "${x.de}" → "${x.para}"`
           : `${x.rot||x.campo}: ${x.campo==='data' ? fmtData(x.de) : (x.de||'vazio')} → ${x.campo==='data' ? fmtData(x.para) : x.para}`))),
-      r.pdf && r.pdf.caminho ? el('div',{}, '📄 ', el('a',{class:'link', href:'#', onclick:e=>{ e.preventDefault(); abrirAnexo(r.pdf); }}, r.pdf.nome || r.arquivo || 'PDF do mapa'))
+      r.pdf && (r.pdf.caminho || r.pdf.driveId) ? el('div',{}, '📄 ', el('a',{class:'link', href:'#', onclick:e=>{ e.preventDefault(); abrirAnexo(r.pdf); }}, r.pdf.nome || r.arquivo || 'PDF do mapa'))
         : r.arquivo ? el('div',{class:'muted'}, `Arquivo: ${r.arquivo} (PDF não guardado)`) : null))
     : el('div',{class:'muted'}, `Revisão ${N}: sem detalhes guardados.`));
   return el('span',{class:'pop-ancora selo-ancora'}, b, pop);

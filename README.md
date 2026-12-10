@@ -17,7 +17,7 @@ Mapa de cotação digital da ZR3 Empreendimentos. Substitui o mapa impresso do U
 |---|---|
 | Página (HTML/CSS/JS, sem build) | este repositório, publicado no GitHub Pages |
 | Cotações | tabela `cotacoes` no Supabase (Postgres), um JSON por cotação |
-| PDFs de orçamento | pasta privada `anexos` no Supabase Storage |
+| PDFs e fotos (mapa, orçamentos, OC, notas) | Google Drive, pasta "Drive de compras", pela função `drive` do Supabase (veja "Arquivos no Google Drive"). Enquanto o Drive não estiver ligado, e para os arquivos antigos: pasta privada `anexos` no Supabase Storage |
 | Login | Supabase Auth (e-mail e senha, só para usuários criados pelo setor de Projetos) |
 
 Arquivos:
@@ -25,6 +25,8 @@ Arquivos:
 - `index.html`: a página
 - `css/estilo.css`: o visual
 - `js/app.js`: a lógica
+- `js/drive.js` + `css/drive.css`: arquivos no Google Drive (listas das pastas, envio, abrir, cópia dos antigos)
+- `supabase/functions/drive/index.ts`: função do Supabase que entra no Drive da empresa (testes sem internet: `node supabase/testes/drive-teste.mjs`)
 - `js/config.js`: endereço e chave pública do Supabase (**preencher**)
 - `supabase/schema.sql`: tabela, função de mesclar o documento e pasta de anexos
 - `supabase/equipe.sql`: quem é quem (papéis), quem lê, cria e apaga cotação, e as funções que gravam (`cotacao_patch`) e mudam a etapa (`cotacao_etapa`), conferindo o papel de quem grava; também as funções da tela "Equipe e obras" (só o desenvolvedor)
@@ -144,6 +146,16 @@ Diretoria e desenvolvedor também podem fazer as etapas de Compras; o desenvolve
 A cotação fica **Concluída** quando tudo chegou; se chegou só uma parte, fica **Entrega parcial**.
 As travas também valem no banco: a etapa só muda pela função `cotacao_etapa`, que confere o papel; depois de aprovada, preço, item e escolha não mudam mais (só reabrindo); a obra só grava a chegada do material.
 Cotações antigas continuam valendo: "Em cotação" = etapa 1, "Aguardando aprovação" = etapa 2 (agora só falta a diretoria), "Aprovada" = etapa 3 e "Pedido feito" = etapa 7 (falta a obra confirmar).
+
+## Arquivos no Google Drive
+- Todo arquivo que o site guarda vai para a pasta "Drive de compras" do Google Drive da empresa, numa pasta por obra (criadas sozinhas, sem duplicar):
+  - `<Obra>/1 Mapas de cotação`, `2 Orçamentos dos fornecedores`, `3 Ordens de compra`, `4 Notas e entregas`
+  - nomes padrão: `Cot 25 - <material> - Mapa rev 1.pdf`, `Cot 25 - <Fornecedor> - Orçamento rev 2.pdf`, `Cot 25 - OC <nº> - <Fornecedor>.pdf`, `Cot 25 - Nota <fornecedor> <data>.pdf`
+- O site também **lê** dessas pastas: na Nova cotação, depois de escolher a obra, aparece a lista dos mapas da pasta "1 Mapas de cotação" (o mais novo em cima; os já usados ficam marcados) e um clique cria a cotação. O "↻ Recarregar mapa" e o "+" do fornecedor abrem a pasta da obra do mesmo jeito. O arquivo do computador continua valendo e também fica guardado no Drive. O arquivo escolhido no Drive ganha o nome padrão (se ainda não tiver).
+- Ninguém entra com conta Google. Quem entra no Drive é a função `drive` do Supabase, como a conta Google dona da pasta. Ela confere o login e o papel de quem pediu, com as regras da tabela `equipe` (a obra só abre OC e notas, e só da obra dela).
+- Tirar um arquivo da cotação (×) não apaga do Drive: ele continua na pasta.
+- Enquanto a função não estiver publicada ou faltar algum segredo, o site funciona como antes (Supabase Storage). O desenvolvedor vê "Drive desligado" na lista e o motivo na tela "Equipe e obras", onde também fica o botão "Copiar arquivos antigos para o Drive" (pode rodar de novo: não duplica).
+- Para ligar: guia passo a passo fora do repositório ("Cotacoes ZR3 - ligar o Google Drive.txt"). Em resumo: projeto no Google Cloud com a conta dona da pasta, Drive API ligada, tela de consentimento "Em produção", cliente OAuth "App para computador", refresh token pelo script auxiliar e, no Supabase (Edge Functions → Secrets), os segredos `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` e `DRIVE_RAIZ_ID`. Depois, publicar a função `drive` com "Verify JWT" desligado (a função confere o login sozinha). **Nunca** ponha esses valores no repositório.
 
 ## Custos
 O plano grátis do Supabase (500 MB de banco e 1 GB de arquivos) deve bastar para as cotações por bastante tempo. Projetos grátis param depois de uma semana sem uso e voltam com um clique no painel. Se isso atrapalhar, o plano Pro custa US$ 25 por mês.

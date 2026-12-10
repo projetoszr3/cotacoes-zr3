@@ -1,0 +1,21 @@
+/* Cotações ZR3 — arquivos no Google Drive (js/drive.js): lista da pasta da obra, janela "Escolher arquivo" e nota do dev */
+.drv-nova{display:grid;gap:6px;margin-top:6px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--surface-2)}
+.drv-lista{display:grid;gap:6px;min-width:0}
+.drv-cab{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.drv-vazio{margin:2px 0}
+.drv-arqs{list-style:none;margin:0;padding:0;display:grid;gap:4px;max-height:300px;overflow:auto}
+.drv-arq{display:grid;grid-template-columns:auto 1fr auto;grid-template-areas:"ic nome data" "ic uso uso";gap:0 8px;align-items:center;width:100%;text-align:left;
+  border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:6px 10px;cursor:pointer;font:inherit;color:var(--ink)}
+.drv-arq:hover:not([disabled]){border-color:var(--accent);background:var(--accent-soft)}
+.drv-arq[disabled]{cursor:default;opacity:.65}
+.drv-ic{grid-area:ic;font-size:16px;line-height:1}
+.drv-nome{grid-area:nome;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;min-width:0}
+.drv-data{grid-area:data;white-space:nowrap}
+.drv-uso{grid-area:uso;color:var(--warn, #9a6700)}
+.drv-arq.usado .drv-nome{color:var(--muted)}
+.drv-fundo{position:fixed;inset:0;z-index:50;background:rgba(20,29,51,.35);display:flex;align-items:flex-start;justify-content:center;padding:8vh 12px 12px;overflow:auto}
+.drv-caixa{width:min(620px,100%);display:grid;gap:10px;box-shadow:0 12px 40px rgba(20,29,51,.25)}
+.drv-pe{flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px}
+.drv-nota{border:1px dashed var(--line-strong);border-radius:999px;padding:2px 9px;color:var(--muted);white-space:nowrap;cursor:help}
+@media (max-width:700px){ .drv-fundo{padding-top:12px} .drv-data{display:none} }
+.drv-lista .gira{display:inline-block;vertical-align:-2px}
