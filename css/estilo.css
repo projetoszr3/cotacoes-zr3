@@ -163,12 +163,6 @@ table{border-collapse:collapse;width:100%}
 .aprov .caixa.feita{border-color:var(--good);background:var(--good-soft)}
 .aprov .quem{display:flex;align-items:center;gap:8px;font-size:13px}
 .aprov .quem img{width:22px;height:22px;border-radius:50%}
-.anexos{display:grid;gap:12px}
-.anexos .f{display:grid;gap:6px;border-bottom:1px solid var(--line);padding-bottom:10px}
-.anexos .f:last-child{border-bottom:0;padding-bottom:0}
-.anexos ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}
-.anexos li{display:flex;gap:8px;align-items:center;font-size:13px;min-width:0}
-.anexos li a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pedidos .l input{width:150px;border:1px solid var(--line-strong);border-radius:6px;padding:5px 8px;background:var(--surface)}
 .hist{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:13px}
 .hist li{display:flex;gap:10px}
@@ -197,8 +191,6 @@ img{max-width:100%}
 .top .sair:hover{text-decoration:underline}
 
 /* ---- arrastar PDF ---- */
-.anexos .f.solta{outline:2px dashed var(--accent);outline-offset:4px;border-radius:6px;background:var(--accent-soft)}
-.dica-arrastar{font-size:12px;color:var(--muted)}
 
 /* histórico do UAU */
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
@@ -286,7 +278,6 @@ button.c-forn:active{background:var(--surface-2)}
 .leitura .aviso-txt{color:#B45309;margin-top:2px}
 .leitura .notas{margin:10px 0;padding-left:18px;color:#374151}
 .leitura .notas li{margin:2px 0}
-.anexos li .btn.mini{margin-left:6px}
 .zr3-auto{display:block;font-size:11px;color:#6B7280;white-space:nowrap}
 .zr3-auto .link{font-size:12px;padding:0 2px}
 
@@ -430,3 +421,18 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .adm-novo{display:grid;gap:8px;border:1px dashed var(--line-strong);border-radius:6px;padding:10px 12px;background:var(--surface-2)}
 .adm-campos{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .adm-campos .cell-in{flex:1 1 150px;background:var(--surface);border-color:var(--line-strong)}
+
+/* arquivos do orçamento do fornecedor: 📎 no cabeçalho da coluna e lista no celular */
+.mapa .anx-ancora{flex:none}
+.anx-clip{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:0 7px;font:500 12px/18px var(--font-body);cursor:pointer;white-space:nowrap}
+.anx-clip:hover,.anx-clip[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}
+.anx-ancora .anx-pop{left:auto;right:0;width:330px}
+.anx-tit{padding-bottom:4px;border-bottom:1px solid var(--line)}
+.anx-lista{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.anx-lista li{display:flex;gap:8px;align-items:center;font-size:13px;min-width:0}
+.anx-lista li a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto;min-width:0}
+.anx-lista .btn.mini,.anx-lista .x{flex:none}
+.anx-cel{gap:8px;margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.anx-cel-f{display:grid;gap:4px}
+@media (max-width:700px){ .anx-cel.so-celular{display:grid} }
+.mais-cel-bot .btn.mais-forn{font-size:12px;padding:3px 8px}
