@@ -983,7 +983,7 @@ async function desvincular(id, it, o){
 /* Fica "fora da curva" a compra que custou menos da metade ou mais do dobro da mediana das outras
    compras do mesmo IC e unidade feitas até 2 anos antes ou depois (compra emergencial, lançamento
    errado). Folga larga de propósito: fornecedor mais caro ou mais barato não é extremo.
-   Ela some: não entra na última compra, no melhor preço, no total, no gráfico nem na lista. */
+   Ela não entra na última compra, no melhor preço, no total nem na linha do gráfico. */
 const EXTREMO_BAIXO = 0.5, EXTREMO_ALTO = 2, EXTREMO_JANELA = 730;
 const diasDe = s => { const t = Date.parse(String(s||'').slice(0,10)); return isFinite(t) ? t/86400000 : null; };
 function mediana(v){ const a = v.slice().sort((x,y)=>x-y), n = a.length; if (!n) return null; return n%2 ? a[(n-1)/2] : (a[n/2-1]+a[n/2])/2; }
@@ -1021,9 +1021,9 @@ const fmtEixo = v => v.toLocaleString('pt-BR', {minimumFractionDigits: v>=100?0:
 const mesAno = t => { const d = new Date(t*86400000); return String(d.getUTCMonth()+1).padStart(2,'0')+'/'+String(d.getUTCFullYear()).slice(2); };
 const obraCurta = s => String(s||'').replace(/\s*-\s*OBRA\b.*$/i,'').trim();
 function graficoPrecos(cs, r){
-  const pts = cs.filter(c=>!c.fora && diasDe(c.data)!=null).map(c=>Object.assign({t:diasDe(c.data)}, c)).sort((a,b)=>a.t-b.t);
-  const ok = pts;   // os fora da curva nem aparecem
-  if (ok.length < 2) return el('div',{class:'gp-vazio'}, ok.length ? 'Só uma compra: sem gráfico.' : 'Sem compras para o gráfico.');
+  const pts = cs.filter(c=>diasDe(c.data)!=null).map(c=>Object.assign({t:diasDe(c.data)}, c)).sort((a,b)=>a.t-b.t);
+  const ok = pts.filter(p=>!p.fora);
+  if (ok.length < 2) return el('div',{class:'gp-vazio'}, ok.length ? 'Só uma compra válida: sem gráfico.' : 'Nenhuma compra válida para o gráfico.');
   const W=440, H=170, L=52, R=14, T=12, B=22;
   let t0 = pts[0].t, t1 = pts[pts.length-1].t; if (t1-t0 < 30){ t0 -= 15; t1 += 15; }
   let lo = Math.min(...ok.map(p=>p.preco)), hi = Math.max(...ok.map(p=>p.preco));
@@ -1042,6 +1042,12 @@ function graficoPrecos(cs, r){
   const linha = ok.map((p,i)=>(i?'L':'M')+X(p.t).toFixed(1)+' '+Y(p.preco).toFixed(1)).join(' ');
   g.push(sv('path',{d: linha+` L${X(ok[ok.length-1].t).toFixed(1)} ${H-B} L${X(ok[0].t).toFixed(1)} ${H-B} Z`, class:'gp-area'}),
     sv('path',{d:linha, class:'gp-linha'}));
+  for (const p of pts.filter(p=>p.fora)){
+    const x = X(p.t), y = Math.max(T+4, Math.min(H-B-4, Y(p.preco)));
+    g.push(sv('g',{class:'gp-fora'}, sv('title',{}, `${fmtData(p.data)} · R$ ${fmtU(p.preco)} · ${curto(p.fornecedor)} · fora da curva (não conta)`),
+      sv('line',{x1:(x-4).toFixed(1), y1:(y-4).toFixed(1), x2:(x+4).toFixed(1), y2:(y+4).toFixed(1)}),
+      sv('line',{x1:(x-4).toFixed(1), y1:(y+4).toFixed(1), x2:(x+4).toFixed(1), y2:(y-4).toFixed(1)})));
+  }
   const ref = r && ok.find(p=>p.data===r.data && p.preco===r.preco);
   if (ref) g.push(sv('circle',{cx:X(ref.t).toFixed(1), cy:Y(ref.preco).toFixed(1), r:6.5, class:'gp-ref'}));
   for (const p of ok) g.push(sv('circle',{cx:X(p.t).toFixed(1), cy:Y(p.preco).toFixed(1), r:3.2, class:'gp-pt'},
@@ -1049,19 +1055,21 @@ function graficoPrecos(cs, r){
   return sv('svg',{viewBox:`0 0 ${W} ${H}`, width:W, height:H, class:'gp-svg', role:'img', 'aria-label':'Preço pago ao longo do tempo'}, g);
 }
 function conteudoGraf(it, r){
-  const g = r.grupo, cs = g.compras.filter(c=>!c.fora), precos = cs.map(c=>c.preco);
+  const g = r.grupo, cs = g.compras, ok = cs.filter(c=>!c.fora), precos = ok.map(c=>c.preco);
   const med = mediana(precos);
   const MAX = 10;
   return [
     el('div',{class:'gp-tit'}, `Compras no UAU · ${icChave(it.insumo)} · em ${g.unid||'—'}`),
-    el('div',{class:'gp-res'}, [`${cs.length} compra${cs.length>1?'s':''}`,
+    el('div',{class:'gp-res'}, [`${g.nTotal} compra${g.nTotal>1?'s':''}`,
+      g.nFora ? `${g.nFora} fora da curva` : null,
       med!=null ? `mediana R$ ${fmtU(med)}` : null,
       precos.length>1 ? `de R$ ${fmtU(Math.min(...precos))} a R$ ${fmtU(Math.max(...precos))}` : null].filter(Boolean).join(' · ')),
     graficoPrecos(cs, r),
-    el('table',{class:'gp-lista'}, el('tbody',{}, cs.slice(0,MAX).map(c=>el('tr',{},
+    el('table',{class:'gp-lista'}, el('tbody',{}, cs.slice(0,MAX).map(c=>el('tr',{class:c.fora?'fora':null},
       el('td',{}, fmtData(c.data)), el('td',{class:'n'}, 'R$ '+fmtU(c.preco)), el('td',{}, curto(c.fornecedor)),
-      el('td',{class:'o'}, obraCurta(c.obra_nome)))))),
-    cs.length>MAX ? el('div',{class:'gp-nota'}, `Mais ${cs.length-MAX} compras antigas estão só no gráfico.`) : null];
+      el('td',{class:'o'}, c.fora ? (c.fora==='baixo' ? 'fora da curva: muito abaixo' : 'fora da curva: muito acima') : obraCurta(c.obra_nome)))))),
+    cs.length>MAX ? el('div',{class:'gp-nota'}, `Mais ${cs.length-MAX} compras antigas estão só no gráfico.`) : null,
+    g.nFora ? el('div',{class:'gp-nota'}, 'Fora da curva (✕): custou menos da metade ou mais do dobro das outras compras de até 2 anos antes ou depois, como compra emergencial ou lançamento errado. Não conta na última compra, no melhor preço nem no total.') : null];
 }
 let grafT = null, grafEl = null, grafDono = null;
 function grafCaixa(){
@@ -1109,12 +1117,13 @@ function celulaRef(it, r){
   }
   const ev = eventosGraf(it, r);
   if (r.preco==null) return el('td',Object.assign({class:'ult num tem-graf'}, ev), el('span',{class:'muted'},
-    refAtual()==='melhor12' ? 'nada em 12 meses' : refAtual()==='melhor36' ? 'nada em 3 anos' : 'nada no UAU'));
+    refAtual()==='melhor12' ? 'nada em 12 meses' : refAtual()==='melhor36' ? 'nada em 3 anos' : 'só compras fora da curva'));
   return el('td',Object.assign({class:'ult num tem-graf'}, ev),
     fmtU(r.preco),
     el('span',{class:'d'}, [fmtData(r.data), r.fornecedor?curto(r.fornecedor):''].filter(Boolean).join(' · ')),
     r.unidDif ? el('span',{class:'aviso-u'}, `⚠ no UAU é ${r.unidHist||'outra un.'}`) : null,
-    !r.unidDif && r.suspeito ? el('span',{class:'aviso-u'}, '⚠ muito abaixo: conferir') : null);
+    !r.unidDif && r.suspeito ? el('span',{class:'aviso-u'}, '⚠ muito abaixo: conferir') : null,
+    r.grupo && r.grupo.nFora ? el('span',{class:'d fora-n'}, `${r.grupo.nFora} fora da curva`) : null);
 }
 /* busca no banco todas as compras dos ICs que ainda não estão em memória (os extremos saem em resumirHist) */
 function pedirHist(ics){
