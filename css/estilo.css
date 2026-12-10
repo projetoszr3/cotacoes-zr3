@@ -382,6 +382,17 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .ent-l{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;border:1px solid var(--line);border-radius:6px;padding:8px 10px}
 .ent-l.ok{background:var(--good-soft);border-color:#A9D8BD}
 .ent-l.parcial{background:var(--warn-soft);border-color:#E9C98A}
+/* × pequeno no canto de baixo, à direita, do cabeçalho do fornecedor (apaga a coluna, com pergunta) */
+.mapa th.forn{position:relative}
+.mapa th.forn .forn-x{position:absolute;right:3px;bottom:2px;width:18px;height:18px;line-height:16px;font-size:13px;padding:0;opacity:.55}
+.mapa th.forn:hover .forn-x,.mapa th.forn .forn-x:focus-visible{opacity:1}
+.ent-l.nao{background:var(--bad-soft);border-color:#E3B5B5}
+.ent-resumo{border-radius:6px;padding:8px 10px;border:1px solid var(--line)}
+.ent-resumo.ok{background:var(--good-soft);border-color:#A9D8BD;color:var(--good)}
+.ent-resumo.parcial{background:var(--warn-soft);border-color:#E9C98A;color:var(--warn)}
+.ent-resumo.nao{background:var(--bad-soft);border-color:#E3B5B5;color:var(--bad)}
+.btn.meio{color:var(--warn);border-color:#E9C98A;background:var(--warn-soft)}
+.falta-pdf{color:var(--bad);font-weight:600}
 .ent-desc{flex:1 1 280px;min-width:0;display:grid;gap:2px}
 .ent-st{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
 .ent-acoes{display:flex;flex-wrap:wrap;gap:8px;align-items:center}

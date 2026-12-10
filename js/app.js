@@ -1609,9 +1609,10 @@ function folhaMapa(id,d,M,edit){
   for (const [ix,f] of forns.entries()){
     const th = el('th',{colspan:'2', class:'forn'}, edit
       ? el('div',{class:'fnome'}, campoTxt(f.nome, v=>salvar(id,{fornecedores:{[f.id]:{nome:v}}}), {k:'fn-'+f.id, ph:`Fornecedor ${ix+1}`}),
-          el('button',{class:'x', title:'Tirar este fornecedor', 'aria-label':'Tirar fornecedor', onclick:()=>salvar(id,{fornecedores:{[f.id]:null}}, `Tirou o fornecedor ${f.nome||ix+1}`)},'×'))
+          el('button',{class:'x', title:'Apagar a coluna deste fornecedor', 'aria-label':'Apagar a coluna do fornecedor', onclick:()=>apagarFornecedor(id, f, ix)},'×'))
       : el('div',{}, nomeComCarregar(id, d, f, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, maisForn), seloRevisao(f), f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
-          f.viaLink && f.respondeuEm ? el('div',{class:'cod via-link', title: f.nomeInformado && f.nomeInformado!==f.nome ? 'Empresa informada: '+f.nomeInformado : null}, '✓ preenchido pelo fornecedor') : null));
+          f.viaLink && f.respondeuEm ? el('div',{class:'cod via-link', title: f.nomeInformado && f.nomeInformado!==f.nome ? 'Empresa informada: '+f.nomeInformado : null}, '✓ preenchido pelo fornecedor') : null,
+          maisForn ? el('button',{class:'x forn-x', type:'button', title:'Apagar a coluna deste fornecedor', 'aria-label':'Apagar a coluna do fornecedor '+(f.nome||ix+1), onclick:e=>{ e.stopPropagation(); apagarFornecedor(id, f, ix); }}, '×') : null));
     h1.append(maisForn ? colunaRecebeArquivo(th, id, f) : th);
   }
   if (edit) h1.append(el('th',{rowspan:'2', style:'background:var(--surface);border-style:dashed'}, el('button',{class:'btn mini', onclick:()=>novaColunaFornecedor(id, forns)}, '+ Fornecedor')));
@@ -1916,6 +1917,14 @@ function rolagemComTopo(cls, conteudo){
   if (window.ResizeObserver) { const ro = new ResizeObserver(medir); ro.observe(baixo); ro.observe(conteudo); }
   requestAnimationFrame(medir);
   return [topo, baixo];
+}
+/* apagar a coluna de um fornecedor: sempre pergunta antes (os preços dele nesta cotação somem junto) */
+function apagarFornecedor(id, f, ix){
+  const nome = f.nome || f.nomeInformado || `Fornecedor ${ix+1}`;
+  if (!confirm(`Apagar a coluna do fornecedor "${nome}"?
+
+Os preços dele nesta cotação somem junto. Isso não dá para desfazer.`)) return;
+  salvar(id, {fornecedores:{[f.id]:null}}, `Apagou a coluna do fornecedor ${nome}`);
 }
 /* celular: os mesmos dois "+", numa linha embaixo dos cartões */
 function maisFornCelular(id, d, M){
@@ -2307,14 +2316,15 @@ function painelOC(id,d,M){
   const k = stKey(d), st = STATUS[k];
   const editaOC = pode('montar') && (k==='aprovada' || k==='oc');
   const editaPed = pode('montar') && k==='oc_aprovada';
+  const editaPdf = editaOC || editaPed;   // etapa 6: anexa o PDF da OC gerada no UAU (obrigatório para "Pedido feito")
   const editaPrev = pode('montar') && ['oc_aprovada','pedido','entrega'].includes(k);
   const comPedido = st.feitas>=6;
   const p = el('section',{class:'painel oc'}, el('h3',{}, comPedido ? 'Ordem de compra e pedido' : 'Ordem de compra'));
   if (st.feitas<3){ p.append(el('p',{class:'muted', style:'margin:0'}, 'Depois que a diretoria aprovar a cotação, Compras faz a OC no UAU e lança aqui o nº e o PDF.')); return p; }
   const us = usadosDe(M);
   if (!us.length) p.append(el('p',{class:'muted', style:'margin:0'}, 'Nenhum fornecedor escolhido.'));
-  if (editaOC) p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, 'Faça a OC no UAU. Aqui, digite o nº e anexe o PDF de cada fornecedor. Depois, "Enviar OC para aprovação".'));
-  if (editaPed) p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, 'Faça o pedido ao fornecedor. Anote a data e a previsão de entrega. Depois, "Pedido feito ao fornecedor".'));
+  if (editaOC) p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, 'Faça a OC no UAU. Aqui, digite o nº de cada fornecedor (o PDF pode ir já ou na etapa 6). Depois, "Enviar OC para aprovação".'));
+  if (editaPed) p.append(el('p',{class:'small muted', style:'margin:-4px 0 0'}, 'Anexe o PDF da OC gerada no UAU, faça o pedido ao fornecedor e anote a data e a previsão de entrega. Depois, "Pedido feito ao fornecedor".'));
   for (const f of us){
     const anx = Array.isArray(f.ocAnexos) ? f.ocAnexos : [];
     const inp = el('input',{type:'file', accept:'application/pdf,image/*', multiple:true, hidden:true, onchange:async e=>{ const fs=[...e.target.files]; e.target.value=''; await enviarPdfOC(id,f,fs); }});
@@ -2327,12 +2337,21 @@ function painelOC(id,d,M){
         comPedido ? campo('Previsão de entrega', editaPrev ? campoTxt(f.previsao||'', v=>salvar(id,{fornecedores:{[f.id]:{previsao:v}}}, `Previsão de entrega de ${curto(f.nome)}: ${v?fmtData(v):'apagada'}`), {k:'pv-'+f.id, type:'date', ph:'Previsão'}) : el('b',{}, fmtData(f.previsao)||'—')) : null),
       el('div',{class:'anexos-mini'},
         anx.length ? el('ul',{}, anx.map(a=>el('li',{}, '📄', el('a',{class:'link', href:'#', onclick:e=>{e.preventDefault(); abrirAnexo(a);}}, a.nome||'PDF da OC'),
-            editaOC ? el('button',{class:'x', title:'Tirar o PDF', 'aria-label':'Tirar o PDF da OC', onclick:()=>tirarPdfOC(id,f,a)},'×') : null)))
-          : el('span',{class:'small muted'}, editaOC ? 'Falta o PDF da OC.' : 'Sem PDF da OC.'),
-        editaOC ? [inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ PDF da OC')] : null));
+            editaPdf ? el('button',{class:'x', title:'Tirar o PDF', 'aria-label':'Tirar o PDF da OC', onclick:()=>tirarPdfOC(id,f,a)},'×') : null)))
+          : el('span',{class:'small '+(editaPed ? 'falta-pdf' : 'muted')}, editaPed ? 'Falta o PDF da OC gerada no UAU (precisa para o pedido).' : editaOC ? 'PDF da OC: pode anexar agora ou na etapa 6.' : 'Sem PDF da OC.'),
+        editaPdf ? [inp, el('button',{class:'btn mini'+(editaPed && !anx.length ? ' pri' : ''), onclick:()=>inp.click()}, '+ PDF da OC (UAU)')] : null));
     p.append(caixa);
   }
   return p;
+}
+/* situação de um item na chegada: ok (verde) · parcial (amarelo) · nao (vermelho: a obra marcou que não chegou,
+   ou a previsão de entrega já passou sem nada chegar) · falta (ainda no prazo) */
+function situacaoChegada(pi, f){
+  if (pi.ok) return 'ok';
+  if (pi.ch > 0) return 'parcial';
+  if (pi.e) return 'nao';
+  if (f && f.previsao && String(f.previsao).slice(0,10) < hoje()) return 'nao';
+  return 'falta';
 }
 /* etapa 8: a obra confirma item por item o que chegou; nota fiscal ou foto é opcional */
 function painelEntrega(id,d,M){
@@ -2342,26 +2361,35 @@ function painelEntrega(id,d,M){
   const E = entregaDe(d, M);
   const p = el('section',{class:'painel entrega'}, el('h3',{}, 'Chegada na obra'));
   if (!fase){ p.append(el('p',{class:'muted', style:'margin:0'}, 'Aparece aqui depois que Compras fizer o pedido ao fornecedor.')); return p; }
-  const res = E.completa ? el('b',{class:'bom'}, '✓ Tudo chegou.')
-    : el('span',{}, el('b',{}, `${E.tudo} de ${E.n} itens chegaram completos`), E.parte ? `, ${E.parte} chegou só uma parte` : '', '.');
-  p.append(el('div',{class:'barra'}, res, el('span',{class:'esp'}),
+  const forn0 = Object.fromEntries(M.forns.map(f=>[f.id,f]));
+  const situ = it => situacaoChegada(E.porItem[it.id], forn0[M.porItem[it.id].esc]);
+  const nFalta = M.itens.filter(it=>situ(it)==='nao').length;
+  const res = E.completa ? el('b',{}, '✓ Chegou todo o material.')
+    : el('span',{}, el('b',{}, `${E.tudo} de ${E.n} itens chegaram completos`), E.parte ? `, ${E.parte} pela metade (parcial)` : '', nFalta ? `, ${nFalta} não ${nFalta>1?'chegaram':'chegou'}` : '', '.');
+  const corRes = E.completa ? ' ok' : nFalta ? ' nao' : E.parte ? ' parcial' : '';
+  p.append(el('div',{class:'barra ent-resumo'+corRes}, res, el('span',{class:'esp'}),
     pode && !E.completa ? el('button',{class:'btn ok', onclick:()=>confirmarTudo(id,d,M)}, 'Chegou tudo') : null));
-  if (pode && !E.completa) p.append(el('p',{class:'small muted', style:'margin:0'}, 'Confira cada item. Se chegou só uma parte, digite quanto chegou.'));
+  if (pode && !E.completa) p.append(el('p',{class:'small muted', style:'margin:0'}, 'Em cada item, marque: chegou tudo, chegou pela metade (digite quanto chegou) ou não chegou.'));
   const forn = Object.fromEntries(M.forns.map(f=>[f.id,f]));
   const lista = el('div',{class:'ent-lista'});
   M.itens.forEach((it,ix)=>{
     const pi = E.porItem[it.id], f = forn[M.porItem[it.id].esc];
-    const chip = pi.ok ? el('span',{class:'chip st-aprovada'}, 'Chegou tudo')
-      : pi.ch>0 ? el('span',{class:'chip st-parcial'}, `Chegou ${fmtQ(pi.ch)} de ${fmtQ(pi.q)}`)
+    const sit = situacaoChegada(pi, f);
+    const chip = sit==='ok' ? el('span',{class:'chip st-aprovada'}, '✓ Chegou tudo')
+      : sit==='parcial' ? el('span',{class:'chip st-parcial'}, `Pela metade: ${fmtQ(pi.ch)} de ${fmtQ(pi.q)}`)
+      : sit==='nao' ? el('span',{class:'chip st-devolvida'}, pi.e ? '✕ Não chegou' : '✕ Atrasado')
       : el('span',{class:'chip st-pedido'}, 'Falta chegar');
-    lista.append(el('div',{class:'ent-l'+(pi.ok?' ok':pi.ch>0?' parcial':'')},
+    const qtdIn = campoNum(pi.e ? pi.ch : null, v=>confirmarChegada(id,it,v==null?0:v), {k:'ch-'+it.id, fmt:fmtQ, ph:'0'});
+    lista.append(el('div',{class:'ent-l'+(sit==='ok'?' ok':sit==='parcial'?' parcial':sit==='nao'?' nao':'')},
       el('div',{class:'ent-desc'}, el('b',{}, `${ix+1}. ${it.descricao||'item'}`),
         el('div',{class:'small muted'}, [`Comprado: ${fmtQ(pi.q)} ${it.unid||''}`, f ? curto(f.nome) : '', f && f.previsao ? 'previsão '+fmtData(f.previsao) : ''].filter(Boolean).join(' · ')),
         pi.e && pi.e.porNome ? el('div',{class:'small muted'}, `Confirmado por ${pi.e.porNome} em ${fmtDH(pi.e.em)}`) : null),
       el('div',{class:'ent-st'}, chip,
         pode ? el('div',{class:'ent-acoes'},
-          !pi.ok ? el('button',{class:'btn mini ok', onclick:()=>confirmarChegada(id,it,pi.q)}, 'Chegou tudo') : null,
-          el('label',{class:'small ent-qtd'}, 'Chegou ', campoNum(pi.e ? pi.ch : null, v=>confirmarChegada(id,it,v==null?0:v), {k:'ch-'+it.id, fmt:fmtQ, ph:'0'}), ` de ${fmtQ(pi.q)}`)) : null)));
+          sit!=='ok' ? el('button',{class:'btn mini ok', onclick:()=>confirmarChegada(id,it,pi.q)}, 'Chegou tudo') : null,
+          el('button',{class:'btn mini meio', title:'Chegou só uma parte: digite ao lado quanto chegou', onclick:()=>{ const i = qtdIn.tagName==='INPUT' ? qtdIn : qtdIn.querySelector('input'); if (i){ i.focus(); if (i.select) i.select(); } }}, 'Chegou pela metade'),
+          !(pi.e && pi.ch===0) ? el('button',{class:'btn mini perigo', onclick:()=>confirmarChegada(id,it,0)}, 'Não chegou') : null,
+          el('label',{class:'small ent-qtd'}, 'Chegou ', qtdIn, ` de ${fmtQ(pi.q)}`)) : null)));
   });
   p.append(lista);
   const notas = Array.isArray(d.notas) ? d.notas : [];
@@ -2835,13 +2863,13 @@ function enviarOC(id,d,M){
   if (!us.length){ toast('Nenhum fornecedor escolhido.'); return; }
   const semN = us.filter(f=>!String(numOC(f)).trim());
   if (semN.length){ toast('Falta o nº da OC de '+listaNomes(semN)+'.'); return; }
-  const semPdf = us.filter(f=>!(Array.isArray(f.ocAnexos) && f.ocAnexos.length));
-  if (semPdf.length){ toast('Falta o PDF da OC de '+listaNomes(semPdf)+'.'); return; }
   const oid = d.obraId ? null : obraDaCotacao(d);
   mudarEtapa(id, 'oc_aprovacao', 'Enviou a OC para a diretoria aprovar (OC '+us.map(f=>numOC(f)).join(', ')+')', oid ? {obraId:oid} : {});
 }
 function marcarPedido(id,d,M){
   const us = usadosDe(M);
+  const semPdf = us.filter(f=>!(Array.isArray(f.ocAnexos) && f.ocAnexos.length));
+  if (semPdf.length){ toast('Anexe o PDF da OC gerada no UAU de '+listaNomes(semPdf)+'.'); return; }
   const semPrev = us.filter(f=>!f.previsao);
   if (semPrev.length){ toast('Falta a previsão de entrega de '+listaNomes(semPrev)+'.'); return; }
   const semData = us.filter(f=>!f.pedidoEm);
@@ -2861,7 +2889,7 @@ function confirmarChegada(id, it, qtd){
   const q = Number(it.quant)||0;
   if (qtd > q) toast(`Atenção: ${fmtQ(qtd)} é mais do que foi comprado (${fmtQ(q)}).`);
   const novo = {[it.id]: Object.assign({qtd, em:new Date().toISOString()}, quem())};
-  const txt = qtd>=q ? `Chegou tudo de ${it.descricao||'item'} (${fmtQ(q)} ${it.unid||''})` : `Chegou ${fmtQ(qtd)} de ${fmtQ(q)} ${it.unid||''} de ${it.descricao||'item'}`;
+  const txt = qtd>=q ? `Chegou tudo de ${it.descricao||'item'} (${fmtQ(q)} ${it.unid||''})` : qtd===0 ? `Não chegou ${it.descricao||'item'}` : `Chegou pela metade ${it.descricao||'item'}: ${fmtQ(qtd)} de ${fmtQ(q)} ${it.unid||''}`;
   salvar(id, {entregas:novo}, txt + textoChegada(d, novo));
 }
 function confirmarTudo(id,d,M){
