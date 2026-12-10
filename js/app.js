@@ -755,7 +755,7 @@ function folhaMapa(id,d,M,edit){
     const th = el('th',{colspan:'2', class:'forn'}, edit
       ? el('div',{class:'fnome'}, campoTxt(f.nome, v=>salvar(id,{fornecedores:{[f.id]:{nome:v}}}), {k:'fn-'+f.id, ph:`Fornecedor ${ix+1}`}),
           el('button',{class:'x', title:'Tirar este fornecedor', 'aria-label':'Tirar fornecedor', onclick:()=>salvar(id,{fornecedores:{[f.id]:null}}, `Tirou o fornecedor ${f.nome||ix+1}`)},'×'))
-      : el('div',{}, maisForn ? nomeComCarregar(id, f, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`) : f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
+      : el('div',{}, maisForn ? nomeComCarregar(id, f, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`) : f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, seloRevisao(f), f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
           f.viaLink && f.respondeuEm ? el('div',{class:'cod via-link', title: f.nomeInformado && f.nomeInformado!==f.nome ? 'Empresa informada: '+f.nomeInformado : null}, '✓ preenchido pelo fornecedor') : null));
     h1.append(maisForn ? colunaRecebeArquivo(th, id, f) : th);
   }
@@ -797,7 +797,7 @@ function folhaMapa(id,d,M,edit){
         const cls = 'num preco'+(p==null?' falta':'')+(menor?' menor':'')+(esc?' escolhido':'')+(pode?' clicavel':'');
         tr.append(el('td',{class:cls, title: pode ? 'Clique para comprar este item deste fornecedor' : null,
           onclick: pode ? ()=>salvar(id,{escolha:{[it.id]:f.id}}, `Escolheu ${curto(f.nome)} para ${it.descricao||'item '+(ix+1)}`) : null},
-          p==null?'não cotou':fmtU(p), varTxt, marcaDe(f,it) ? el('span',{class:'marca-it'}, marcaDe(f,it)) : null));
+          p==null?'não cotou':fmtU(p), varTxt, antesNaCelula(f, it.id, p), marcaDe(f,it) ? el('span',{class:'marca-it'}, marcaDe(f,it)) : null));
         tr.append(el('td',{class:'num'+(menor?' menor':'')+(esc?' escolhido':'')}, p==null?'—':fmtR(r2(p*pi.q))));
       }
     }
@@ -880,7 +880,7 @@ function mapaCartoes(id,d,M,podeEscolher){
       c.append(el(pode?'button':'div',{class:'c-forn'+(menor?' menor':'')+(esc?' escolhido':'')+(p==null?' falta':''),
           onclick: pode ? ()=>salvar(id,{escolha:{[it.id]:f.id}}, `Escolheu ${curto(f.nome)} para ${it.descricao||'item '+(ix+1)}`) : null},
         el('span',{class:'c-fn'}, esc?'✓ ':'', curto(f.nome)||'Fornecedor'),
-        el('span',{class:'c-pr'}, p==null ? 'não cotou' : [el('b',{}, 'R$ '+fmtU(p)), el('span',{class:'c-tot'}, 'total R$ '+fmtR(r2(p*pi.q))), varTxt,
+        el('span',{class:'c-pr'}, p==null ? ['não cotou', antesNaCelula(f, it.id, p)] : [el('b',{}, 'R$ '+fmtU(p)), el('span',{class:'c-tot'}, 'total R$ '+fmtR(r2(p*pi.q))), varTxt, antesNaCelula(f, it.id, p),
           marcaDe(f,it) ? el('span',{class:'c-tot'}, marcaDe(f,it)) : null])));
     }
     box.append(c);
@@ -913,14 +913,61 @@ async function carregarNaColuna(id, f, arquivos){
   if (arquivos.length>1) toast('Um arquivo por vez: carreguei só '+arquivos[0].name+'.');
   if (novos && novos.length) await lerAnexo(id, f, novos[0]);
 }
-function escolherOrcamento(id, f){
+/* Abre o seletor (PDF ou foto) e faz anexo → leitura → painel de conferência → Gravar, na coluna do fornecedor f.
+   Nome e assinatura fixos: o "+" do cabeçalho e o botão "Recarregar orçamento do fornecedor" chamam esta função.
+   f = fornecedor do modelo ({id, nome, …}) ou só o id dele. Se a coluna já tem preço, a gravação vira revisão. */
+function carregarOrcamentoFornecedor(id, f){
+  const d = S.docs.get(id);
+  const fid = typeof f==='string' ? f : f && f.id;
+  const fo = d && d.fornecedores && d.fornecedores[fid];
+  if (!d || !fo){ toast('Fornecedor não encontrado nesta cotação.'); return; }
+  if (!aceitaFornecedor(d)){ toast('Esta cotação não aceita mais orçamento novo.'); return; }
+  if (S.leitura && S.leitura.fase==='lendo'){ toast('Espere terminar a leitura que está em andamento.'); return; }
+  const forn = Object.assign({}, fo, {id:fid});
   const inp = el('input',{type:'file', accept:ACEITA_ORC, hidden:true});
-  inp.addEventListener('change', ()=>{ const fs=[...(inp.files||[])]; inp.remove(); if (fs.length) carregarNaColuna(id, f, fs); });
+  inp.addEventListener('change', ()=>{ const fs=[...(inp.files||[])]; inp.remove(); if (fs.length) carregarNaColuna(id, forn, fs); });
   document.body.append(inp);   // no corpo da página: o mapa se redesenha e não pode levar o seletor junto
   inp.click();
 }
 const botaoCarregar = (id, f, cls) => el('button',{class:cls||'btn mini mais-orc', type:'button', title:'Carregar o orçamento deste fornecedor (PDF ou foto)', 'aria-label':'Carregar o orçamento deste fornecedor (PDF ou foto)',
-  disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>escolherOrcamento(id, f)}, '+');
+  disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>carregarOrcamentoFornecedor(id, f)}, '+');
+
+/* ---- revisão do orçamento do fornecedor: f.rev = nº da última, f.revisoes = [{n, em, porNome, arquivo, antes:{item: preço anterior}}] ---- */
+const numOuNada = v => typeof v==='number' && isFinite(v) ? v : null;
+const listaRevisoes = f => Array.isArray(f && f.revisoes) ? f.revisoes.filter(r=>r && typeof r==='object') : [];
+function ultimaRevisao(f){
+  const n = Number(f && f.rev)||0; if (n<1) return null;
+  const rs = listaRevisoes(f); return rs.find(r=>Number(r.n)===n) || rs[rs.length-1] || null;
+}
+/* o que a leitura nova muda na coluna; null = coluna sem preço ainda (é a 1ª leitura, "Rev. 0", não conta revisão) */
+function revisaoDaLeitura(d, fid, novos){
+  const atual = (d.precos||{})[fid] || {};
+  if (!Object.values(atual).some(v=>numOuNada(v)!=null)) return null;
+  const f = (d.fornecedores||{})[fid] || {};
+  const antes = {}, mudou = [], some = [];
+  for (const iid of Object.keys(d.itens||{})){
+    if (!d.itens[iid]) continue;
+    const de = numOuNada(atual[iid]), para = numOuNada(novos[iid]);
+    if (de===para) continue;
+    antes[iid] = de;                       // null = antes não cotava
+    (para==null ? some : mudou).push(iid); // some = cotava e não veio na revisão: fica "não cotou"
+  }
+  return {n:(Number(f.rev)||0)+1, antes, mudou, some, de:iid=>numOuNada(atual[iid])};
+}
+const dataCurta = iso => { const s = fmtData(iso); return s ? s.slice(0,5) : ''; };
+/* selo "Rev. 2 · 10/12" embaixo do nome do fornecedor */
+function seloRevisao(f){
+  const r = ultimaRevisao(f); if (!r) return null;
+  return el('div',{class:'cod rev-selo', title:[r.arquivo ? 'Arquivo: '+r.arquivo : '', r.porNome ? 'gravada por '+r.porNome : ''].filter(Boolean).join(' · ') || null},
+    `Rev. ${r.n}`+(r.em ? ' · '+dataCurta(r.em) : ''));
+}
+/* "antes 28,0773" na célula cujo preço mudou na última revisão (verde se baixou, vermelho se subiu) */
+function antesNaCelula(f, iid, p){
+  const r = ultimaRevisao(f);
+  if (!r || !r.antes || typeof r.antes!=='object' || !Object.prototype.hasOwnProperty.call(r.antes, iid)) return null;
+  const a = numOuNada(r.antes[iid]); if (a===p) return null;
+  return el('span',{class:'antes'+(a==null||p==null ? '' : p<a ? ' baixou' : ' subiu'), title:`Antes da revisão ${r.n}`}, 'antes '+(a==null ? 'não cotava' : fmtU(a)));
+}
 /* nome do fornecedor no cabeçalho com o "+" ao lado */
 function nomeComCarregar(id, f, nome){
   return el('div',{class:'fnome-l'}, el('span',{}, nome), botaoCarregar(id, f));
@@ -1531,17 +1578,26 @@ async function gravarLeitura(id, M){
   const n = Object.keys(precos).length;
   if (!n){ toast('Nenhuma linha ligada a item da cotação.'); return; }
   const f = M.forns.find(x=>x.id===L.fid);
-  const patch = {precos:{[L.fid]:precos}};
-  if (f && !String(f.nome||'').trim()){ const nm = nomeDoArquivo(L.arquivo); if (nm) patch.fornecedores = {[L.fid]:{nome:nm.toUpperCase()}}; }
+  const rv = revisaoDaLeitura(S.docs.get(id)||{}, L.fid, precos);   // coluna já tinha preço: é revisão
+  const patch = {precos:{[L.fid]: rv ? Object.assign(Object.fromEntries(rv.some.map(iid=>[iid,null])), precos) : precos}};
+  const fp = {};
+  if (f && !String(f.nome||'').trim()){ const nm = nomeDoArquivo(L.arquivo); if (nm) fp.nome = nm.toUpperCase(); }
+  if (rv){ fp.rev = rv.n; fp.revisoes = listaRevisoes(f).concat([{n:rv.n, em:new Date().toISOString(), porNome:quem().porNome, arquivo:L.arquivo, antes:rv.antes}]).slice(-30); }
+  if (Object.keys(fp).length) patch.fornecedores = {[L.fid]:fp};
+  const nomeF = curto((f&&f.nome)||fp.nome||'fornecedor');
   S.leitura = null;
-  await salvar(id, patch, `Leu ${n} preços do arquivo ${L.arquivo}`);
-  toast(`${n} preços gravados na coluna de ${curto((f&&f.nome)||(patch.fornecedores&&patch.fornecedores[L.fid].nome)||'fornecedor')}. Confira no mapa.`);
+  await salvar(id, patch, rv ? `Revisão ${rv.n} do orçamento de ${nomeF} (${L.arquivo})` : `Leu ${n} preços do arquivo ${L.arquivo}`);
+  toast(rv ? `Revisão ${rv.n} gravada na coluna de ${nomeF}: ${rv.mudou.length} ${rv.mudou.length===1?'preço mudou':'preços mudaram'}${rv.some.length ? `, ${rv.some.length} ${rv.some.length===1?'ficou':'ficaram'} sem preço` : ''}.`
+           : `${n} preços gravados na coluna de ${nomeF}. Confira no mapa.`);
 }
 function painelLeitura(id, d, M){
   const L = S.leitura, f = M.forns.find(x=>x.id===L.fid);
-  const sec = el('section',{class:'painel leitura', id:'leitura'});
+  const novos = L.fase==='pronto' ? precosDaLeitura(L) : {};
+  const rvL = revisaoDaLeitura(d, L.fid, novos);   // null = 1ª leitura da coluna
+  const sec = el('section',{class:'painel leitura'+(rvL?' revisao':''), id:'leitura'});
   sec.append(el('div',{class:'barra'},
-    el('h3',{style:'margin:0'}, `Preços lidos de "${L.arquivo}"`, f && f.nome ? ` · ${curto(f.nome)}` : ''),
+    el('h3',{style:'margin:0'}, rvL ? `Revisão ${rvL.n} do orçamento` : `Preços lidos de "${L.arquivo}"`, f && f.nome ? ` · ${curto(f.nome)}` : '',
+      rvL ? el('span',{class:'small muted', style:'font-weight:400'}, ` · "${L.arquivo}"`) : null),
     el('span',{class:'esp'}),
     el('button',{class:'btn mini', onclick:()=>{S.leitura=null; render();}}, L.fase==='lendo' ? 'Parar' : 'Fechar')));
   if (L.fase!=='pronto'){ sec.append(el('p',{class: L.fase==='erro' ? 'aviso' : 'muted'}, L.msg||'')); return sec; }
@@ -1558,13 +1614,15 @@ function painelLeitura(id, d, M){
     const sel = el('select',{'aria-label':'Item da cotação', onchange:e=>{ l.item = e.target.value; render(); }},
       el('option',{value:''}, '— não usar (não está na cotação) —'),
       itens.map(x=>el('option',{value:x.id, selected: x.id===l.item ? true : null}, `${x.insumo ? x.insumo+' · ' : ''}${x.descricao} (${fmtQ(Number(x.quant))} ${x.unid||''})`)));
-    tb.append(el('tr',{class: l.item ? '' : 'fora'},
+    const muda = rvL && l.item && Object.prototype.hasOwnProperty.call(rvL.antes, l.item);
+    tb.append(el('tr',{class: !l.item ? 'fora' : muda ? 'muda' : ''},
       el('td',{class:'small muted'}, l.cod||''),
       el('td',{}, l.desc),
       el('td',{class:'num'}, fmtQ(l.q)),
       el('td',{class:'num'}, fmtU(l.u)),
       el('td',{class:'num'}, fmtR(l.t)),
-      el('td',{}, sel, avisos.length ? el('div',{class:'small aviso-txt'}, '⚠ '+avisos.join(' · ')) : null)));
+      el('td',{}, sel, avisos.length ? el('div',{class:'small aviso-txt'}, '⚠ '+avisos.join(' · ')) : null),
+      rvL ? el('td',{class:'num de-para'}, !l.item ? '' : muda ? deParaRevisao(rvL.de(l.item), novos[l.item]) : el('span',{class:'muted small'}, 'igual')) : null));
   });
   const usadas = L.linhas.filter(l=>l.item);
   const somaUs = r2(usadas.reduce((s,l)=>s+l.t,0)), somaTudo = r2(L.linhas.reduce((s,l)=>s+l.t,0));
@@ -1577,11 +1635,14 @@ function painelLeitura(id, d, M){
     : `Soma das linhas R$ ${fmtR(somaTudo)} × total do PDF R$ ${fmtR(L.total)}${L.desconto ? ` (desconto de R$ ${fmtR(L.desconto)} no rodapé)` : ''}: confira se o desconto entra nos preços.`);
   if (L.frete) notas.push(`O PDF tem frete de R$ ${fmtR(L.frete)}: lance na linha Frete.`);
   if (semPreco.length) notas.push(`Sem preço deste fornecedor: ${semPreco.map(it=>it.insumo||it.descricao).join(', ')}.`);
-  if (jaTem) notas.push(`${jaTem} ${jaTem>1?'itens já tinham':'item já tinha'} preço nesta coluna e ${jaTem>1?'serão trocados':'será trocado'}.`);
+  if (rvL){
+    notas.push(`Revisão ${rvL.n}: ${rvL.mudou.length ? `${rvL.mudou.length} ${rvL.mudou.length>1?'preços mudam':'preço muda'} em relação ao que está na coluna (veja "Antes → agora")` : 'nenhum preço muda'}.`);
+    if (rvL.some.length) notas.push(`Não ${rvL.some.length>1?'vieram':'veio'} nesta revisão e ${rvL.some.length>1?'ficam':'fica'} como "não cotou": ${rvL.some.map(iid=>{ const it=itens.find(x=>x.id===iid); return (it ? it.insumo||it.descricao : iid)+' (antes '+fmtU(rvL.de(iid))+')'; }).join(', ')}.`);
+  } else if (jaTem) notas.push(`${jaTem} ${jaTem>1?'itens já tinham':'item já tinha'} preço nesta coluna e ${jaTem>1?'serão trocados':'será trocado'}.`);
   if (L.ocr) notas.push('O PDF é imagem: os números foram lidos da figura. As linhas com ⚠ merecem uma olhada no PDF.');
   sec.append(el('p',{class:'small muted', style:'margin:4px 0 8px'}, 'Cada linha do PDF já vem ligada ao item mais parecido (nome e quantidade). Troque onde estiver errado e grave.'));
   sec.append(el('div',{class:'rolar'}, el('table',{},
-    el('thead',{}, el('tr',{}, el('th',{},'Cód.'), el('th',{},'No PDF do fornecedor'), el('th',{class:'num'},'Quant.'), el('th',{class:'num'},'Preço un.'), el('th',{class:'num'},'Total'), el('th',{},'Item da cotação'))),
+    el('thead',{}, el('tr',{}, el('th',{},'Cód.'), el('th',{},'No PDF do fornecedor'), el('th',{class:'num'},'Quant.'), el('th',{class:'num'},'Preço un.'), el('th',{class:'num'},'Total'), el('th',{},'Item da cotação'), rvL ? el('th',{class:'num'},'Antes → agora') : null)),
     tb)));
   sec.append(el('ul',{class:'notas small'}, notas.map(t=>el('li',{}, t))));
   sec.append(el('div',{class:'barra'},
@@ -1589,8 +1650,12 @@ function painelLeitura(id, d, M){
     el('span',{class:'esp'}),
     el('button',{class:'btn', onclick:()=>{S.leitura=null; render();}}, 'Cancelar'),
     el('button',{class:'btn pri', disabled: usadas.length ? null : true, onclick:()=>gravarLeitura(id, M)},
-      `Gravar ${new Set(usadas.map(l=>l.item)).size} preços na coluna ${f && f.nome ? 'de '+curto(f.nome) : 'deste fornecedor'}`)));
+      rvL ? `Gravar a revisão ${rvL.n} (${new Set(usadas.map(l=>l.item)).size} preços)` : `Gravar ${new Set(usadas.map(l=>l.item)).size} preços na coluna ${f && f.nome ? 'de '+curto(f.nome) : 'deste fornecedor'}`)));
   return sec;
+}
+/* "de → para" no painel de conferência da revisão */
+function deParaRevisao(de, para){
+  return el('span',{class:'antes'+(de==null||para==null ? '' : para<de ? ' baixou' : ' subiu')}, (de==null ? 'não cotava' : fmtU(de))+' → '+(para==null ? 'não cotou' : fmtU(para)));
 }
 
 /* ---------- links para o fornecedor preencher ---------- */

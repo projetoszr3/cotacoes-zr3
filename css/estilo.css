@@ -309,3 +309,12 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .mais-cel-bot{display:flex;flex-wrap:wrap;gap:6px}
 .mais-cel-bot .btn{min-height:36px}
 @media (max-width:700px){ .mais-cel.so-celular{display:grid} }
+
+/* revisão do orçamento do fornecedor */
+.mapa .rev-selo{display:inline-block;margin-top:2px;padding:0 6px;border:1px solid var(--line-strong);border-radius:999px;background:var(--surface);color:var(--muted);opacity:1}
+.mapa .antes,.c-pr .antes{display:block;font-size:11px;color:var(--muted);font-weight:400}
+.mapa .antes.baixou,.c-pr .antes.baixou,.leitura .antes.baixou{color:var(--good)}
+.mapa .antes.subiu,.c-pr .antes.subiu,.leitura .antes.subiu{color:var(--bad)}
+.leitura .antes{font-size:12px;font-weight:600}
+.leitura tr.muda td{background:var(--warn-soft)}
+.leitura .de-para{white-space:nowrap}
