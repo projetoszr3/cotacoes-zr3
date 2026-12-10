@@ -269,3 +269,7 @@ button.c-forn:active{background:var(--surface-2)}
 .anexos li .btn.mini{margin-left:6px}
 .zr3-auto{display:block;font-size:11px;color:#6B7280;white-space:nowrap}
 .zr3-auto .link{font-size:12px;padding:0 2px}
+
+/* Drive de compras (botão + lápis de trocar o link) */
+.drive{display:inline-flex;gap:4px;align-items:center}
+a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}

@@ -29,6 +29,7 @@ Arquivos:
 - `supabase/historico.sql`: histórico de compras do UAU (importado pelo botão "Histórico do UAU", a partir do relatório "Feedback de compras" em .xlsx) e o resumo por IC usado no mapa: última compra, melhor 12 meses, melhor 3 anos
 - **PDFs**: "Criar pelo PDF do mapa do UAU" (em Nova cotação) monta a cotação com nº, data, obra, comprador e todos os itens do "Mapa de Cotação" impresso pelo UAU. Em cada PDF anexado ao fornecedor, "Ler preços" lê quantidade, preço e total de cada linha (PDF com texto direto; PDF escaneado ou foto pela leitura da imagem no próprio navegador, sem mandar o arquivo para fora), liga cada linha ao item da cotação pelo nome e pela quantidade e mostra tudo para conferir antes de gravar.
 - `supabase/orcamento.sql`: orçamento de cada obra (aba Insumos do .xlsm, importado pelo botão "Orçamentos das obras", sem mão de obra) e a ligação IC → código M.xx. Vira a coluna "ZR3 · Orçamento" do mapa, como a coluna da ZR3 no mapa do UAU.
+- `supabase/config.sql`: guarda o link da pasta "Drive de compras" (botão 📁 no alto da lista; o ✎ troca o link). Fica no banco, e não no código, porque este repositório é público.
 
 ## Instalação (uma vez, uns 20 minutos)
 
@@ -39,7 +40,7 @@ Arquivos:
 ### 2. Criar o banco
 1. No projeto, abra **SQL Editor** → **New query**.
 2. Cole o conteúdo inteiro de `supabase/schema.sql` e clique em **Run**. Deve aparecer "Success".
-   Depois faça o mesmo com `supabase/historico.sql` (histórico de compras do UAU) `supabase/fornecedor.sql` (link para o fornecedor preencher) e `supabase/orcamento.sql` (orçamento das obras).
+   Depois faça o mesmo com `supabase/historico.sql` (histórico de compras do UAU) `supabase/fornecedor.sql` (link para o fornecedor preencher) `supabase/orcamento.sql` (orçamento das obras) e `supabase/config.sql` (link do Drive de compras).
 
 ### 3. Fechar o cadastro e criar os usuários
 1. **Authentication → Sign In / Providers → Email**: deixe o Email ligado e **desligue "Allow new users to sign up"**. Assim só entra quem for cadastrado.

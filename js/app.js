@@ -60,7 +60,7 @@ const sb = (configurado && window.supabase) ? window.supabase.createClient(CFG.S
 const S = { me:null, pedirNome:false, docs:new Map(), loaded:false, erro:null, canal:null,
   filtro:'abertas', busca:'', novaAberta:false, editando:false, colarAberto:false, confirmarExcluir:false,
   hist:new Map(), histPedindo:new Set(), convites:new Map(), convPedindo:new Set(),
-  orcs:undefined, orcItens:new Map(), depara:new Map(), orcAberto:false, orcPend:null, orcImp:false, vinc:null, vincBusca:'', histAberto:false, histInfo:undefined, imp:null,
+  cfg:undefined, orcs:undefined, orcItens:new Map(), depara:new Map(), orcAberto:false, orcPend:null, orcImp:false, vinc:null, vincBusca:'', histAberto:false, histInfo:undefined, imp:null,
   refHist: (()=>{ try{ return localStorage.getItem('refHist') || 'ultima'; }catch(_){ return 'ultima'; } })() };
 
 /* ---------- histórico do UAU: referência de preço por item ---------- */
@@ -122,7 +122,40 @@ async function todasLinhas(monta){
   }
   return out;
 }
-const faltaTabela = e => /orcamento|depara|schema cache|does not exist|PGRST205/i.test((e && (e.message||e.code))||'');
+const faltaTabela = e => /orcamento|depara|config|schema cache|does not exist|PGRST205/i.test((e && (e.message||e.code))||'');
+/* ---------- Drive de compras: o link fica no Supabase (tabela config), fora do código público ---------- */
+async function lerConfig(){
+  try {
+    const {data, error} = await sb.from('config').select('chave, valor');
+    if (error) throw error;
+    S.cfg = new Map((data||[]).map(r=>[r.chave, r.valor]));
+  } catch(e){ S.cfg = {erro: faltaTabela(e) ? 'falta-tabela' : (e.message||String(e))}; }
+  agendar();
+}
+const linkDrive = () => (S.cfg instanceof Map && S.cfg.get('drive_compras')) || '';
+async function definirDrive(){
+  if (!(S.cfg instanceof Map)){
+    toast(S.cfg && S.cfg.erro==='falta-tabela' ? 'Falta rodar o supabase/config.sql no Supabase (SQL Editor).' : 'Não foi possível ler as configurações. Recarregue a página.');
+    return;
+  }
+  const v = prompt('Cole o link da pasta "Drive de compras" (Google Drive).\nDeixe em branco para tirar o link.', linkDrive());
+  if (v==null) return;
+  const url = v.trim();
+  if (url && !/^https:\/\/drive\.google\.com\//.test(url)){ toast('O link tem de começar com https://drive.google.com/'); return; }
+  const {error} = await sb.from('config').upsert({chave:'drive_compras', valor:url, por_nome:S.me && S.me.nome, em:new Date().toISOString()});
+  if (error){ toast('Não foi possível gravar: '+error.message); return; }
+  S.cfg.set('drive_compras', url);
+  toast(url ? 'Link do Drive de compras gravado para toda a equipe.' : 'Link do Drive tirado.');
+  render();
+}
+function botaoDrive(){
+  const url = linkDrive();
+  if (!url) return el('button',{class:'btn', title:'Guardar o link da pasta de compras no Google Drive', onclick:definirDrive}, '📁 Drive de compras');
+  return el('span',{class:'drive'},
+    el('a',{class:'btn', href:url, target:'_blank', rel:'noopener', title:'Abre a pasta de compras no Google Drive'}, '📁 Drive de compras'),
+    el('button',{class:'btn mini', title:'Trocar o link do Drive', 'aria-label':'Trocar o link do Drive', onclick:definirDrive}, '✎'));
+}
+
 async function lerOrcamentos(){
   try {
     const [orcs, dp] = await Promise.all([
@@ -350,6 +383,7 @@ function viewLista(){
     el('span',{class:'esp'}),
     el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder:'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
+    botaoDrive(),
     el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras'),
     el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU'),
     el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação')
@@ -1047,7 +1081,8 @@ function painelPedidos(id,d,M){
 }
 function painelAnexos(id,d,M){
   const p = el('section',{class:'painel anexos'}, el('h3',{},'Orçamentos recebidos (PDF)'),
-    el('p',{class:'dica-arrastar', style:'margin:-4px 0 0'}, 'Arraste o PDF do WhatsApp Web ou da pasta Downloads para cima do fornecedor. Depois, "Ler preços" preenche a coluna dele.'));
+    el('p',{class:'dica-arrastar', style:'margin:-4px 0 0'}, 'Arraste o PDF do WhatsApp Web ou da pasta Downloads para cima do fornecedor. Depois, "Ler preços" preenche a coluna dele.',
+      linkDrive() ? [' Para guardar de vez: ', el('a',{class:'link', href:linkDrive(), target:'_blank', rel:'noopener'}, 'Drive de compras'), '.'] : null));
   const anexos = d.anexos||{};
   if (!M.forns.length) p.append(el('p',{class:'muted'},'Sem fornecedores.'));
   for (const f of M.forns){
@@ -1650,12 +1685,12 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
   const nome = (u.user_metadata && u.user_metadata.nome) || '';
   const mudou = !S.me || S.me.id!==u.id;
   S.me = {id:u.id, email:u.email, nome};
   S.pedirNome = !nome;
-  if (mudou){ carregar(); ouvir(); lerOrcamentos(); }
+  if (mudou){ carregar(); ouvir(); lerOrcamentos(); lerConfig(); }
   render();
 }
 
