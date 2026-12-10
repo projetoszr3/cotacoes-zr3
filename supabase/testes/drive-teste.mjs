@@ -1,7 +1,7 @@
 // Testes da função drive (supabase/functions/drive/index.ts) sem internet:
 // Google Drive e Supabase de mentira (drive-fake.mjs). Rode com Node 22.6+ (lê .ts direto):
 //   node supabase/testes/drive-teste.mjs
-import { criarApp, nomePadrao, nomeLivre, extensao, prefixo, nomePastaCot, nomePastaObra, dataPadrao, jaNoPadrao } from '../functions/drive/index.ts';
+import { criarApp, nomePadrao, nomeLivre, extensao, prefixo, nomePastaCot, nomePastaObra, dataPadrao, jaNoPadrao, nomePlanilha, extensaoPlanilha } from '../functions/drive/index.ts';
 import { criarDriveFalso, criarSupabaseFalso, fetchJunto } from './drive-fake.mjs';
 
 let falhas = 0, total = 0;
@@ -359,7 +359,7 @@ console.log('\n== reorganizar (Drive no jeito antigo)');
   ok(drive.arqs.get(o2.id).trashed === false && drive.arqs.get(m1.id).trashed === true, 'a pasta antiga não vazia não vai para a lixeira');
   ok(v1.ob[1].renomeada && v1.ob[1].lixeira.length === 2 && drive.arqs.get(duOc.id).trashed === true, 'Dualité: "P13 - Dualité", as 2 pastas antigas (vazias) na lixeira');
   ok(v1.ob[2].achou === false && v1.ob[3].achou === false && !drive.achar(drive.raizId, 'Artus').length, 'obra sem pasta no Drive: nada é criado');
-  ok(['01 Mapas de cotação', '02 Cotações', '03 Prévios'].every(n => drive.achar(g8.id, n).length === 1), 'G8 com as 3 pastas novas (01, 02, 03), uma de cada');
+  ok(['00 Orçamento da obra', '01 Mapas de cotação', '02 Cotações', '03 Prévios'].every(n => drive.achar(g8.id, n).length === 1), 'G8 com as 4 pastas novas (00, 01, 02, 03), uma de cada');
   // de novo: nada muda
   const antes = drive.arvore();
   const v2 = await rodar();
@@ -379,6 +379,51 @@ console.log('\n== reorganizar (Drive no jeito antigo)');
   ok((await chamar('tk-dev', 'arrumar', { json: { id: aOc.id, obra: 'g8' } })).st === 400, 'arrumar sem tipo: 400');
   ok((await chamar('tk-dev', 'arrumar', { json: { id: 'NAOEXISTE', obra: 'g8', tipo: 'oc' } })).st === 404, 'arrumar arquivo que sumiu do Drive: 404 (o site conta como "não achado")');
   console.log('\nÁrvore depois de reorganizar:\n' + drive.arvore());
+}
+
+// ---------- planilhas: orçamento da obra e histórico do UAU ----------
+console.log('\n== planilhas (orçamento da obra .xlsm e histórico do UAU .xlsx)');
+{
+  ok(nomePlanilha('orcobra', { codigo: 'P15', rev: 2, data: D }, '.xlsm') === 'P15 - ORCAMENTO - rev2 - 2026-12-10.xlsm' && nomePlanilha('orcobra', { rev: 1, data: D }, '.xlsx') === 'ORCAMENTO - rev1 - 2026-12-10.xlsx',
+    'nome do orçamento: "P15 - ORCAMENTO - rev2 - 2026-12-10.xlsm" (sem código: "ORCAMENTO - …")');
+  ok(nomePlanilha('historico', { data: D }, '.xlsx') === 'HISTORICO UAU - 2026-12-10.xlsx', 'nome do histórico: "HISTORICO UAU - 2026-12-10.xlsx"');
+  ok(extensaoPlanilha('Orc G8 R2.XLSM', '') === '.xlsm' && extensaoPlanilha('x', 'text/csv') === '.csv' && extensaoPlanilha('a.pdf', 'application/pdf') === '', 'extensão de planilha: mantém a original');
+  const { drive, chamar } = montar();
+  // planilha de mentira (só bytes; a função não abre a planilha)
+  const xls = n => new TextEncoder().encode('PK\u0003\u0004 planilha de teste ' + n);
+  const XM = 'application/vnd.ms-excel.sheet.macroEnabled.12', XX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const o1 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcobra', dados: { nomeOriginal: 'Orcamento G8 R2.xlsm' } }, corpo: xls(1), tipo: XM });
+  ok(o1.st === 200 && caminho(drive, o1.d.id) === 'P15 - Studio G8/00 Orçamento da obra/P15 - ORCAMENTO - rev1 - 2026-12-10.xlsm' && o1.d.mime === XM, 'orçamento do computador → ' + caminho(drive, o1.d.id));
+  const o2 = await chamar('tk-dev', 'enviar', { q: { obra: 'g8', tipo: 'orcobra', dados: { nomeOriginal: 'Orcamento G8 R3.xlsm' } }, corpo: xls(2), tipo: 'application/octet-stream' });
+  ok(o2.st === 200 && o2.d.nome === 'P15 - ORCAMENTO - rev2 - 2026-12-10.xlsm' && o2.d.mime === XM, 'de novo: rev = anterior + 1 → ' + o2.d.nome);
+  const o3 = await chamar('tk-compras', 'enviar', { q: { obra: 'artus', tipo: 'orcobra', dados: { nomeOriginal: 'artus.xlsx' } }, corpo: xls(3), tipo: XX });
+  ok(caminho(drive, o3.d.id) === 'Artus/00 Orçamento da obra/ORCAMENTO - rev1 - 2026-12-10.xlsx', 'obra sem código → ' + caminho(drive, o3.d.id));
+  const l = await chamar('tk-diretoria', 'listar', { q: { obra: 'g8', pasta: 'orcobra' } });
+  ok(l.st === 200 && l.d.arquivos.length === 2 && l.d.arquivos[0].id === o2.d.id && l.d.pasta.caminho === 'P15 - Studio G8 / 00 Orçamento da obra', '"Escolher do Drive": lista a pasta da obra, mais novo primeiro');
+  const b = await chamar('tk-compras', 'baixar', { q: { id: o1.d.id } });
+  ok(b.st === 200 && new TextDecoder().decode(b.d) === 'PK\u0003\u0004 planilha de teste 1' && b.h.get('content-type') === XM, 'baixar a planilha: os mesmos bytes');
+  const h1 = await chamar('tk-compras', 'enviar', { q: { obra: '', tipo: 'historico', dados: { nomeOriginal: 'Feedback de compras.xlsx' } }, corpo: xls(4), tipo: XX });
+  const h2 = await chamar('tk-compras', 'enviar', { q: { obra: '', tipo: 'historico', dados: { nomeOriginal: 'Feedback de compras.xlsx' } }, corpo: xls(5), tipo: XX });
+  ok(caminho(drive, h1.d.id) === '00 Base/Histórico UAU/HISTORICO UAU - 2026-12-10.xlsx' && h2.d.nome === 'HISTORICO UAU - 2026-12-10 (2).xlsx', 'histórico → "00 Base/Histórico UAU", uma versão por importação');
+  const lh = await chamar('tk-dev', 'listar', { q: { obra: '', pasta: 'historico' } });
+  ok(lh.st === 200 && lh.d.arquivos.length === 2 && lh.d.pasta.caminho === '00 Base / Histórico UAU', 'listar o histórico');
+  ok(drive.achar(drive.raizId, '00 Base').length === 1, 'pasta "00 Base" criada uma vez só');
+  // papéis: só quem importa (compras, diretoria, dev)
+  for (const tk of ['tk-gerente', 'tk-eng-g8', 'tk-almox', 'tk-sem']) {
+    const s = [(await chamar(tk, 'listar', { q: { obra: 'g8', pasta: 'orcobra' } })).st, (await chamar(tk, 'listar', { q: { obra: '', pasta: 'historico' } })).st,
+      (await chamar(tk, 'baixar', { q: { id: o1.d.id } })).st, (await chamar(tk, 'baixar', { q: { id: h1.d.id } })).st,
+      (await chamar(tk, 'enviar', { q: { obra: 'g8', tipo: 'orcobra', dados: { nomeOriginal: 'x.xlsm' } }, corpo: xls(9), tipo: XM })).st,
+      (await chamar(tk, 'enviar', { q: { obra: '', tipo: 'historico', dados: { nomeOriginal: 'x.xlsx' } }, corpo: xls(9), tipo: XX })).st];
+    ok(s.every(x => x === 403), tk + ': não lista, não baixa e não grava planilha (' + s.join(',') + ')');
+  }
+  ok((await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcobra', dados: { nomeOriginal: 'x.pdf' } }, corpo: pdf('x') })).st === 415, 'PDF como orçamento da obra: recusado');
+  ok((await chamar('tk-compras', 'enviar', { q: { obra: '', tipo: 'orcobra', dados: { nomeOriginal: 'x.xlsm' } }, corpo: xls(9), tipo: XM })).st === 400, 'orçamento sem obra: 400');
+  // arquivo grande (7 MB): vai pelo envio "resumable" e volta inteiro
+  const grande = new Uint8Array(7 * 1024 * 1024); for (let i = 0; i < grande.length; i += 4096) grande[i] = i % 251;
+  const g7 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcobra', dados: { nomeOriginal: 'grande.xlsm' } }, corpo: grande, tipo: XM });
+  const bg = await chamar('tk-compras', 'baixar', { q: { id: g7.d.id } });
+  ok(g7.st === 200 && g7.d.tam === grande.length && bg.d.length === grande.length && bg.d[4096 * 7] === grande[4096 * 7], 'planilha de 7 MB: grava (resumable) e baixa inteira');
+  ok(drive.chamadas.some(c => /uploadType=resumable/.test(c)), 'o envio usa uploadType=resumable');
 }
 
 console.log(`\n${total - falhas} de ${total} testes ok` + (falhas ? ` — ${falhas} FALHARAM` : ''));

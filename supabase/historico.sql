@@ -36,8 +36,10 @@ create table if not exists public.uau_importacoes (
   linhas    integer,
   de        date,
   ate       date,
-  concluida boolean not null default false
+  concluida boolean not null default false,
+  drive_id  text                           -- de qual arquivo do Google Drive veio (00 Base/Histórico UAU)
 );
+alter table public.uau_importacoes add column if not exists drive_id text;
 
 -- 3) Permissões: só quem tem login ------------------------------------------------
 alter table public.compras_uau     enable row level security;

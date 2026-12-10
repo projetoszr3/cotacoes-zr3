@@ -8,13 +8,15 @@
 //
 // Quem chama tem de estar logado no site; a função confere o login e o papel na tabela
 // "equipe", com as mesmas regras do site (supabase/equipe.sql):
-//   compras, diretoria, dev ...... leem e gravam tudo, em qualquer obra
+//   compras, diretoria, dev ...... leem e gravam tudo, em qualquer obra (as planilhas, só eles)
 //   gerente_obras ................ lê tudo; grava só nota/foto de entrega
 //   obra ......................... lê e grava só OC e NF (sem preço de fornecedor), e só da obra dele (se tiver obra_id)
 //   sem papel .................... nada
 //
 // Pastas (criadas sozinhas, sem duplicar) dentro de DRIVE_RAIZ_ID:
+//   00 Base/Histórico UAU/                              o "Feedback de compras" do UAU: "HISTORICO UAU - 2026-12-10.xlsx"
 //   P15 - Studio G8/                                   "<código> - <nome>" (obra sem código: só "<nome>")
+//     00 Orçamento da obra/                          a planilha do orçamento: "P15 - ORCAMENTO - rev2 - 2026-12-10.xlsm"
 //     01 Mapas de cotação/                             todos os mapas da obra; Compras põe aqui o PDF novo do UAU
 //       P15-COT-025 - MAPA - rev0 - 2026-12-08.pdf
 //     02 Cotações/
@@ -41,7 +43,8 @@
 //
 // Testes (sem internet, com Drive e Supabase de mentira): node supabase/testes/drive-teste.mjs
 
-const PASTAS_NOVAS: Record<string, string> = { mapas: '01 Mapas de cotação', cotacoes: '02 Cotações', previos: '03 Prévios' };
+const PASTAS_NOVAS: Record<string, string> = { orcobra: '00 Orçamento da obra', mapas: '01 Mapas de cotação', cotacoes: '02 Cotações', previos: '03 Prévios', historico: 'Histórico UAU' };
+const BASE_NOME = '00 Base';   // na raiz: "00 Base/Histórico UAU" (o Feedback de compras do UAU)
 const PASTAS_ANTIGAS: Record<string, string> = {
   mapas: '1 Mapas de cotação',
   orcamentos: '2 Orçamentos dos fornecedores',
@@ -50,6 +53,9 @@ const PASTAS_ANTIGAS: Record<string, string> = {
 };
 const TIPO_DA_ANTIGA: Record<string, string> = { mapas: 'mapa', orcamentos: 'orcamento', oc: 'oc', notas: 'nota' };
 const TIPOS = ['mapa', 'orcamento', 'oc', 'nota'];
+/* planilhas: orçamento da obra (.xlsm) e histórico do UAU (.xlsx). Os DADOS ficam no Supabase; aqui, só o arquivo. */
+const PLANILHAS = ['orcobra', 'historico'];
+const EXT_PLAN: Record<string, string> = { '.xlsm': 'application/vnd.ms-excel.sheet.macroEnabled.12', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xls': 'application/vnd.ms-excel', '.csv': 'text/csv' };
 const PAPEIS = ['compras', 'diretoria', 'dev', 'gerente_obras', 'obra'];
 const MONTAR = ['compras', 'diretoria', 'dev'];
 const PASTA_TIPO = 'application/vnd.google-apps.folder';
@@ -81,6 +87,19 @@ export function extensao(nomeOriginal: string, mime: string): string {
   const m = /\.(pdf|png|jpe?g|webp|heic|gif)$/i.exec(String(nomeOriginal || ''));
   if (m) return '.' + m[1].toLowerCase().replace('jpeg', 'jpg');
   return EXT_MIME[String(mime || '').toLowerCase()] || '';
+}
+export function extensaoPlanilha(nomeOriginal: string, mime: string): string {
+  const m = /\.(xlsm|xlsx|xls|csv)$/i.exec(String(nomeOriginal || ''));
+  if (m) return '.' + m[1].toLowerCase();
+  return Object.entries(EXT_PLAN).find(([, t]) => t === String(mime || '').toLowerCase())?.[0] || '';
+}
+/* "P15 - ORCAMENTO - rev2 - 2026-12-10.xlsm" (sem código: "ORCAMENTO - rev2 - …") · "HISTORICO UAU - 2026-12-10.xlsx" */
+export function nomePlanilha(tipo: string, d: any, ext: string, agora = Date.now()): string {
+  d = d || {};
+  const data = dataPadrao(d.data, agora);
+  if (tipo === 'historico') return `HISTORICO UAU - ${data}` + (ext || '');
+  const rev = Number.isFinite(Number(d.rev)) && Number(d.rev) >= 1 ? Math.floor(Number(d.rev)) : 1;
+  return (codigoValido(d.codigo) ? d.codigo + ' - ' : '') + `ORCAMENTO - rev${rev} - ${data}` + (ext || '');
 }
 /* data "2026-12-10" (aaaa-mm-dd). Data e hora ISO vira o dia de Brasília; sem data, hoje em Brasília. */
 export function dataPadrao(iso: unknown, agora = Date.now()): string {
@@ -158,13 +177,14 @@ function tipoPeloNome(nome: string): string | null {
 /* ler um arquivo deste tipo (mapa, orcamento, oc, nota): a obra não vê preço de fornecedor */
 export function podeLerTipo(eu: { papel: string | null }, tipo: string | null): boolean {
   if (!eu.papel) return false;
+  if (PLANILHAS.includes(tipo || '')) return MONTAR.includes(eu.papel);   // planilhas: quem importa (compras, diretoria, dev)
   if (eu.papel === 'obra') return tipo === 'oc' || tipo === 'nota';
   return true;
 }
 export function podeEnviar(eu: { papel: string | null }, tipo: string): boolean {
   if (!eu.papel) return false;
   if (MONTAR.includes(eu.papel)) return true;
-  return tipo === 'nota';   // gerente_obras e obra: só a nota/foto da chegada
+  return tipo === 'nota';   // (planilhas: só MONTAR)   // gerente_obras e obra: só a nota/foto da chegada
 }
 export function podeObra(eu: { papel: string | null, obra: string | null }, obraId: string): boolean {
   return eu.papel !== 'obra' || !eu.obra || eu.obra === obraId;
@@ -403,9 +423,15 @@ export function criarApp(deps: Deps) {
     await patch(id, { name: livre });
     return true;
   }
+  async function pastaHistorico(criar: boolean): Promise<string | null> {
+    const base = await pasta(env('DRIVE_RAIZ_ID'), 'base', BASE_NOME, criar);
+    return base ? pasta(base, 'n:historico', PASTAS_NOVAS.historico, criar) : null;
+  }
   /* onde o arquivo deste tipo mora */
   async function destino(ob: Obra, tipo: string, dados: any, criar: boolean, renomear = false): Promise<string | null> {
     if (tipo === 'mapa') return pastaNova(ob, 'mapas', criar);
+    if (tipo === 'orcobra') return pastaNova(ob, 'orcobra', criar);
+    if (tipo === 'historico') return pastaHistorico(criar);
     return pastaDaCotacao(ob, dados, criar, renomear);
   }
 
@@ -444,6 +470,8 @@ export function criarApp(deps: Deps) {
     const k = chaveDaSub(sub);
     if (k && k.startsWith('a:')) return TIPO_DA_ANTIGA[k.slice(2)];
     if (k === 'n:mapas') return 'mapa';
+    if (k === 'n:orcobra') return 'orcobra';
+    if (k === 'n:historico') return 'historico';
     const t = arq && arq.appProperties && arq.appProperties.zr3_tipo;
     if (TIPOS.includes(t)) return t;
     return tipoPeloNome(arq && arq.name) || 'orcamento';
@@ -497,7 +525,8 @@ export function criarApp(deps: Deps) {
      tipo = "orcamento" mostra só os orçamentos). "orcamentos", "oc" e "notas" (site antigo): a pasta antiga, sem criar. */
   async function acaoListar(eu: Eu, p: Record<string, any>) {
     const obra = String(p.obra || '').trim(), qual = String(p.pasta || '');
-    if (!['mapas', 'cotacao', 'orcamentos', 'oc', 'notas'].includes(qual)) throw erro(400, 'Pasta inválida.');
+    if (!['mapas', 'cotacao', 'orcobra', 'historico', 'orcamentos', 'oc', 'notas'].includes(qual)) throw erro(400, 'Pasta inválida.');
+    if (PLANILHAS.includes(qual) && !podeLerTipo(eu, qual)) throw erro(403, 'O seu acesso não abre esta pasta.');
     if (!obraValida(obra)) throw erro(400, 'Obra inválida.');
     if (qual === 'mapas' && !podeLerTipo(eu, 'mapa')) throw erro(403, 'O seu acesso não abre esta pasta.');
     if (TIPO_DA_ANTIGA[qual] && qual !== 'mapas' && !podeLerTipo(eu, TIPO_DA_ANTIGA[qual])) throw erro(403, 'O seu acesso não abre esta pasta.');
@@ -505,7 +534,8 @@ export function criarApp(deps: Deps) {
     const criar = MONTAR.includes(eu.papel || '');
     const ob = await obraInfo(eu, obra);
     let id: string | null, nome: string, filtro = (t: string) => podeLerTipo(eu, t);
-    if (qual === 'mapas') { id = await pastaNova(ob, 'mapas', criar); nome = ob.pasta + ' / ' + PASTAS_NOVAS.mapas; }
+    if (qual === 'mapas' || qual === 'orcobra') { id = await pastaNova(ob, qual, criar); nome = ob.pasta + ' / ' + PASTAS_NOVAS[qual]; }
+    else if (qual === 'historico') { id = await pastaHistorico(criar); nome = BASE_NOME + ' / ' + PASTAS_NOVAS.historico; }
     else if (qual === 'cotacao') {
       const dados = lerDados(p.dados);
       id = await pastaDaCotacao(ob, dados, criar);
@@ -514,7 +544,7 @@ export function criarApp(deps: Deps) {
       filtro = t => podeLerTipo(eu, t) && (!TIPOS.includes(so) || t === so);
     } else { id = await pastaAntiga(ob, qual); nome = ob.pasta + ' / ' + PASTAS_ANTIGAS[qual]; }
     if (!id) return { pasta: null, arquivos: [] };
-    const sub = qual === 'mapas' ? { appProperties: { zr3: 'n:mapas' } } : qual === 'cotacao' ? null : { appProperties: { zr3: 'pasta:' + qual } };
+    const sub = qual === 'mapas' || PLANILHAS.includes(qual) ? { appProperties: { zr3: 'n:' + qual } } : qual === 'cotacao' ? null : { appProperties: { zr3: 'pasta:' + qual } };
     const arqs = (await arquivosDe(id, CAMPOS_ARQ, 'createdTime desc'))
       .map(a => Object.assign(arquivoJson(a), { tipo: tipoDoArquivo(a, sub) }))
       .filter(a => filtro(a.tipo));
@@ -551,15 +581,18 @@ export function criarApp(deps: Deps) {
   async function acaoEnviar(eu: Eu, p: Record<string, string>, req: Request) {
     const tipo = String(p.tipo || '');
     const obra = String(p.obra || '').trim();
-    if (!TIPOS.includes(tipo)) throw erro(400, 'Tipo de arquivo inválido.');
+    const plan = PLANILHAS.includes(tipo);
+    if (!TIPOS.includes(tipo) && !plan) throw erro(400, 'Tipo de arquivo inválido.');
     if (!obraValida(obra)) throw erro(400, 'Obra inválida.');
-    if (!podeEnviar(eu, tipo)) throw erro(403, 'O seu acesso não grava este tipo de arquivo.');
+    if (!podeEnviar(eu, tipo) || (plan && !podeLerTipo(eu, tipo))) throw erro(403, 'O seu acesso não grava este tipo de arquivo.');
+    if (tipo === 'orcobra' && !obra) throw erro(400, 'Escolha a obra do orçamento.');
     if (!podeObra(eu, obra)) throw erro(403, 'Esta cotação é de outra obra.');
     if (eu.papel === 'obra' && eu.obra && !obra) throw erro(403, 'Cotação sem obra: o seu acesso não grava aqui.');
     const dados = lerDados(p.dados);
     const mime = String(req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || 'application/octet-stream';
-    if (!(mime === 'application/pdf' || /^image\//.test(mime) || (mime === 'application/octet-stream' && extensao(dados.nomeOriginal, '')))) {
-      throw erro(415, 'Só PDF ou imagem.');
+    const extPlan = plan ? extensaoPlanilha(dados.nomeOriginal, mime) : '';
+    if (plan ? !extPlan : !(mime === 'application/pdf' || /^image\//.test(mime) || (mime === 'application/octet-stream' && extensao(dados.nomeOriginal, '')))) {
+      throw erro(415, plan ? 'Só planilha do Excel (.xlsm, .xlsx, .xls ou .csv).' : 'Só PDF ou imagem.');
     }
     const tam0 = Number(req.headers.get('content-length') || 0);
     if (tam0 > MAX) throw erro(413, 'O arquivo passa de 32 MB.');
@@ -569,15 +602,21 @@ export function criarApp(deps: Deps) {
     const ob = await obraInfo(eu, obra);
     const idPasta = await destino(ob, tipo, dados, true) as string;
     // cópia de arquivo antigo (do Supabase): se já foi copiado antes, devolve o mesmo, sem duplicar
-    const ap = marcasDoArquivo(tipo, dados);
+    const ap = plan ? { zr3_tipo: tipo } : marcasDoArquivo(tipo, dados);
     if (typeof dados.origem === 'string' && dados.origem) {
       ap.zr3_origem = await hashCurto(dados.origem);
       const ja = await listar(`'${esc(idPasta)}' in parents and trashed = false and appProperties has { key='zr3_origem' and value='${ap.zr3_origem}' }`, CAMPOS_ARQ);
       if (ja.length) return Object.assign(arquivoJson(ja[0]), { tipo, jaExistia: true });
     }
     const existentes = (await arquivosDe(idPasta, 'name')).map(x => x.name);
-    const mimeFinal = mime === 'application/octet-stream' ? (Object.entries(EXT_MIME).find(([, e]) => e === extensao(dados.nomeOriginal, ''))?.[0] || mime) : mime;
-    const nome = nomeLivre(nomePadrao(tipo, Object.assign({}, dados, { codigo: ob.codigo }), extensao(dados.nomeOriginal, mimeFinal), agora()), existentes);
+    let mimeFinal = mime === 'application/octet-stream' ? (Object.entries(EXT_MIME).find(([, e]) => e === extensao(dados.nomeOriginal, ''))?.[0] || mime) : mime;
+    let nome: string;
+    if (plan) {
+      mimeFinal = EXT_PLAN[extPlan];
+      // orçamento da obra: rev = a maior da pasta + 1
+      const rev = 1 + existentes.reduce((m, n) => Math.max(m, Number((/ORCAMENTO - rev(\d+)/i.exec(n) || [])[1]) || 0), 0);
+      nome = nomeLivre(nomePlanilha(tipo, { codigo: ob.codigo, rev, data: dados.data }, extPlan, agora()), existentes);
+    } else nome = nomeLivre(nomePadrao(tipo, Object.assign({}, dados, { codigo: ob.codigo }), extensao(dados.nomeOriginal, mimeFinal), agora()), existentes);
     // envio "resumable": serve para qualquer tamanho (o simples vai só até 5 MB)
     const ini = await g(GU + '/files?' + qs({ uploadType: 'resumable', fields: CAMPOS_ARQ }), {
       method: 'POST',
@@ -649,7 +688,7 @@ export function criarApp(deps: Deps) {
     if (p.obra == null) p.obra = '';
     return moverArquivo(eu, p, true);
   }
-  /* reorganizar uma obra no padrão novo: pasta "P15 - Nome", 01/02/03 criadas, PDFs soltos de "1 Mapas de cotação"
+  /* reorganizar uma obra no padrão novo: pasta "P15 - Nome", 00/01/02/03 criadas, PDFs soltos de "1 Mapas de cotação"
      para "01 Mapas de cotação", e as pastas antigas VAZIAS para a lixeira. Nunca apaga nem mexe em arquivo desconhecido
      das pastas antigas 2, 3 e 4: a pasta fica, e a lista diz o que sobrou. Pode rodar de novo. */
   async function acaoReorganizar(eu: Eu, p: any) {
@@ -663,6 +702,7 @@ export function criarApp(deps: Deps) {
     if (!po) return res;
     res.achou = true;
     res.renomeada = await renomearPasta(po, raiz, ob.pasta);
+    await pasta(po, 'n:orcobra', PASTAS_NOVAS.orcobra, true);
     const p01 = await pasta(po, 'n:mapas', PASTAS_NOVAS.mapas, true) as string;
     await pasta(po, 'n:cotacoes', PASTAS_NOVAS.cotacoes, true);
     await pasta(po, 'n:previos', PASTAS_NOVAS.previos, true);

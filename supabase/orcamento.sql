@@ -13,8 +13,10 @@ create table if not exists public.orcamentos (
   importado_em timestamptz not null default now(),
   por_nome     text,
   itens        integer,
-  total        numeric
+  total        numeric,
+  drive_id     text                       -- de qual arquivo do Google Drive veio (00 Orçamento da obra); vazio = do computador sem Drive
 );
+alter table public.orcamentos add column if not exists drive_id text;
 
 -- 2) Itens de material do orçamento (aba Insumos) ----------------------------------------
 create table if not exists public.orcamento_itens (
@@ -67,12 +69,12 @@ begin
   if p_itens is null or jsonb_typeof(p_itens) <> 'array' or jsonb_array_length(p_itens) = 0 then
     raise exception 'A planilha não tem itens de material.';
   end if;
-  insert into public.orcamentos (obra_id, nome, nome_planilha, arquivo, data, importado_em, por_nome)
+  insert into public.orcamentos (obra_id, nome, nome_planilha, arquivo, data, importado_em, por_nome, drive_id)
   values (oid, btrim(p_obra ->> 'nome'), p_obra ->> 'nome_planilha', p_obra ->> 'arquivo',
-          nullif(p_obra ->> 'data', '')::date, now(), p_obra ->> 'por_nome')
+          nullif(p_obra ->> 'data', '')::date, now(), p_obra ->> 'por_nome', nullif(p_obra ->> 'drive_id', ''))
   on conflict (obra_id) do update set
     nome = excluded.nome, nome_planilha = excluded.nome_planilha, arquivo = excluded.arquivo,
-    data = excluded.data, importado_em = now(), por_nome = excluded.por_nome;
+    data = excluded.data, importado_em = now(), por_nome = excluded.por_nome, drive_id = excluded.drive_id;
   delete from public.orcamento_itens where obra_id = oid;
   insert into public.orcamento_itens (obra_id, codigo, grupo, descricao, unid, preco, qtde, total)
   select distinct on (x.codigo) oid, x.codigo, x.grupo, x.descricao, x.unid, x.preco, x.qtde, x.total
