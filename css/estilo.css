@@ -297,3 +297,15 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .graf-pop .gp-lista td.n{text-align:right;font-variant-numeric:tabular-nums}
 .graf-pop .gp-lista td.o{color:#9CA3AF;max-width:190px;overflow:hidden;text-overflow:ellipsis}
 .graf-pop .gp-nota{color:#9CA3AF;font-size:11px;margin-top:6px;max-width:440px}
+
+/* "+" do mapa: carregar orçamento na coluna do fornecedor e abrir coluna para mais um fornecedor */
+.mapa .fnome-l{display:flex;align-items:center;justify-content:center;gap:6px}
+.mapa .mais-orc{padding:0 6px;line-height:18px;font-size:13px;font-weight:600;color:var(--accent);flex:none}
+.mapa thead th.forn.solta{outline:2px dashed var(--accent);outline-offset:-3px;background:var(--accent-soft)}
+.mapa-mais{display:flex;align-items:flex-start;gap:6px;width:max-content}
+.mapa-mais .mapa{flex:none}
+.btn.mais-forn{flex:none;border-style:dashed;color:var(--accent);font-size:16px;font-weight:600;line-height:1;padding:7px 11px}
+.mais-cel{gap:6px;margin-top:10px}
+.mais-cel-bot{display:flex;flex-wrap:wrap;gap:6px}
+.mais-cel-bot .btn{min-height:36px}
+@media (max-width:700px){ .mais-cel.so-celular{display:grid} }

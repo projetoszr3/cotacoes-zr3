@@ -750,17 +750,16 @@ function folhaMapa(id,d,M,edit){
         Object.entries(REFS).map(([k,r])=>{ const o=el('option',{value:k}, r.rot); if(k===refAtual()) o.selected=true; return o; })))));
   const comZR3 = !edit;   // coluna do orçamento: só na leitura (na edição a tabela fica só com o que se digita)
   if (comZR3) h1.append(el('th',{colspan:'2', class:'zr3'}, cabZR3(id, d, M)));
+  const maisForn = !edit && aceitaFornecedor(d);   // "+" do cabeçalho (carregar orçamento) e "+" à direita (coluna nova)
   for (const [ix,f] of forns.entries()){
-    h1.append(el('th',{colspan:'2', class:'forn'}, edit
+    const th = el('th',{colspan:'2', class:'forn'}, edit
       ? el('div',{class:'fnome'}, campoTxt(f.nome, v=>salvar(id,{fornecedores:{[f.id]:{nome:v}}}), {k:'fn-'+f.id, ph:`Fornecedor ${ix+1}`}),
           el('button',{class:'x', title:'Tirar este fornecedor', 'aria-label':'Tirar fornecedor', onclick:()=>salvar(id,{fornecedores:{[f.id]:null}}, `Tirou o fornecedor ${f.nome||ix+1}`)},'×'))
-      : el('div',{}, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
-          f.viaLink && f.respondeuEm ? el('div',{class:'cod via-link', title: f.nomeInformado && f.nomeInformado!==f.nome ? 'Empresa informada: '+f.nomeInformado : null}, '✓ preenchido pelo fornecedor') : null)));
+      : el('div',{}, maisForn ? nomeComCarregar(id, f, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`) : f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
+          f.viaLink && f.respondeuEm ? el('div',{class:'cod via-link', title: f.nomeInformado && f.nomeInformado!==f.nome ? 'Empresa informada: '+f.nomeInformado : null}, '✓ preenchido pelo fornecedor') : null));
+    h1.append(maisForn ? colunaRecebeArquivo(th, id, f) : th);
   }
-  if (edit) h1.append(el('th',{rowspan:'2', style:'background:var(--surface);border-style:dashed'}, el('button',{class:'btn mini', onclick:()=>{
-    const fid=novoId('f'); const ordem=Math.max(0,...forns.map(f=>f.ordem||0))+1;
-    salvar(id,{fornecedores:{[fid]:{ordem, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}}, precos:{[fid]:{}}});
-  }}, '+ Fornecedor')));
+  if (edit) h1.append(el('th',{rowspan:'2', style:'background:var(--surface);border-style:dashed'}, el('button',{class:'btn mini', onclick:()=>novaColunaFornecedor(id, forns)}, '+ Fornecedor')));
   const h2 = el('tr',{class:'sub'}, comZR3 ? [el('th',{class:'zr3'},'Preço'), el('th',{class:'zr3'},'Total')] : null, forns.map(()=>[el('th',{},'Unitário'), el('th',{},'Total')]));
 
   const tb = el('tbody');
@@ -839,8 +838,9 @@ function folhaMapa(id,d,M,edit){
       el('div',{class:'legenda'}, el('span',{}, el('i',{style:'background:var(--good-soft);border:1px solid var(--good)'}), 'menor preço do item'),
         el('span',{}, el('i',{style:'box-shadow:inset 3px 0 0 var(--good);border:1px solid var(--line)'}), 'comprar deste (✓)'),
         podeEscolher ? el('span',{}, 'Clique num preço para mudar a escolha') : null)),
-    el('div',{class:'rolagem'+(edit?'':' so-largo')}, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
+    el('div',{class:'rolagem'+(edit?'':' so-largo')}, maisForn ? comBotaoNovaColuna(id, forns, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)) : el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
     edit ? null : mapaCartoes(id,d,M,podeEscolher),
+    maisForn ? maisFornCelular(id, d, M) : null,
     !itens.length ? el('p',{class:'muted'}, 'Nenhum item ainda. Clique em Editar preços e itens.') : null);
 }
 
@@ -893,6 +893,61 @@ function mapaCartoes(id,d,M,podeEscolher){
           f.obsForn ? el('span',{class:'c-tot', style:'white-space:pre-wrap'}, f.obsForn) : null),
         el('span',{class:'c-pr'}, el('b',{}, 'R$ '+fmtR(pf.total)), !pf.completo && itens.length ? el('span',{class:'c-tot'}, `cotou ${pf.cot} de ${itens.length}`) : pf.frete ? el('span',{class:'c-tot'}, 'com frete R$ '+fmtR(pf.frete)) : null)); })));
   return box;
+}
+
+/* ---- "+" do mapa: carregar o orçamento do fornecedor direto na coluna dele e abrir coluna para mais um fornecedor ---- */
+const aceitaFornecedor = d => d.status==='cotando';   // único lugar que diz se o mapa ainda aceita fornecedor/orçamento novo
+const ACEITA_ORC = 'application/pdf,image/*';
+/* coluna nova vazia ("Fornecedor N"); devolve o id dela */
+async function novaColunaFornecedor(id, forns, log){
+  const fid = novoId('f'); const ordem = Math.max(0,...forns.map(f=>f.ordem||0))+1;
+  await salvar(id, {fornecedores:{[fid]:{ordem, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}}, precos:{[fid]:{}}}, log);
+  return fid;
+}
+/* anexa o arquivo ao fornecedor e já lê os preços (abre o painel de conferência; o comprador confere e grava) */
+async function carregarNaColuna(id, f, arquivos){
+  const d = S.docs.get(id);
+  if (!d || !aceitaFornecedor(d)){ toast('Esta cotação não aceita mais orçamento novo.'); return; }
+  if (S.leitura && S.leitura.fase==='lendo'){ toast('Espere terminar a leitura que está em andamento.'); return; }
+  const novos = await enviarAnexos(id, f, arquivos.slice(0,1));
+  if (arquivos.length>1) toast('Um arquivo por vez: carreguei só '+arquivos[0].name+'.');
+  if (novos && novos.length) await lerAnexo(id, f, novos[0]);
+}
+function escolherOrcamento(id, f){
+  const inp = el('input',{type:'file', accept:ACEITA_ORC, hidden:true});
+  inp.addEventListener('change', ()=>{ const fs=[...(inp.files||[])]; inp.remove(); if (fs.length) carregarNaColuna(id, f, fs); });
+  document.body.append(inp);   // no corpo da página: o mapa se redesenha e não pode levar o seletor junto
+  inp.click();
+}
+const botaoCarregar = (id, f, cls) => el('button',{class:cls||'btn mini mais-orc', type:'button', title:'Carregar o orçamento deste fornecedor (PDF ou foto)', 'aria-label':'Carregar o orçamento deste fornecedor (PDF ou foto)',
+  disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>escolherOrcamento(id, f)}, '+');
+/* nome do fornecedor no cabeçalho com o "+" ao lado */
+function nomeComCarregar(id, f, nome){
+  return el('div',{class:'fnome-l'}, el('span',{}, nome), botaoCarregar(id, f));
+}
+/* soltar o PDF/foto em cima do cabeçalho da coluna = mesmo que clicar no "+" */
+function colunaRecebeArquivo(th, id, f){
+  th.title = 'Solte aqui o PDF ou a foto do orçamento deste fornecedor';
+  th.addEventListener('dragover', e=>{ e.preventDefault(); th.classList.add('solta'); });
+  th.addEventListener('dragleave', ()=>th.classList.remove('solta'));
+  th.addEventListener('drop', e=>{ e.preventDefault(); th.classList.remove('solta');
+    const fs=[...(e.dataTransfer&&e.dataTransfer.files||[])]; if (fs.length) carregarNaColuna(id, f, fs); else toast('Solte um arquivo PDF ou imagem.'); });
+  return th;
+}
+const botaoNovaColuna = (id, forns, txt) => el('button',{class:'btn mini mais-forn', type:'button', title:'Adicionar fornecedor', 'aria-label':'Adicionar fornecedor',
+  onclick:async()=>{ await novaColunaFornecedor(id, forns, 'Abriu coluna para mais um fornecedor');
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{ const r=document.querySelector('.folha .rolagem.so-largo'); if (r) r.scrollLeft = r.scrollWidth; })); }}, txt||'+');
+/* tabela do mapa com o "+" de fornecedor novo do lado direito, no alto */
+function comBotaoNovaColuna(id, forns, tabela){
+  return el('div',{class:'mapa-mais'}, tabela, botaoNovaColuna(id, forns));
+}
+/* celular: os mesmos dois "+", numa linha embaixo dos cartões */
+function maisFornCelular(id, d, M){
+  return el('div',{class:'mais-cel so-celular'},
+    el('span',{class:'small muted'}, 'Carregar orçamento (PDF ou foto):'),
+    el('div',{class:'mais-cel-bot'},
+      M.forns.map((f,ix)=>{ const b = botaoCarregar(id, f, 'btn mini'); b.textContent = '+ '+((f.nome||f.nomeInformado) ? curto(f.nome||f.nomeInformado) : `Fornecedor ${ix+1}`); return b; }),
+      botaoNovaColuna(id, M.forns, '+ Novo fornecedor')));
 }
 
 /* ---- coluna ZR3 · Orçamento ---- */
@@ -1586,8 +1641,7 @@ function abrirWhats(d, f, token, nItens){
   window.open(`https://wa.me/${fone}?text=${encodeURIComponent(textoWhats(d,f,token,nItens))}`, '_blank', 'noopener');
 }
 async function convidarNovo(id, d, M){
-  const fid = novoId('f'); const ordem = Math.max(0,...M.forns.map(f=>f.ordem||0))+1;
-  await salvar(id, {fornecedores:{[fid]:{ordem, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}}, precos:{[fid]:{}}}, 'Abriu coluna para um fornecedor novo preencher pelo link');
+  const fid = await novaColunaFornecedor(id, M.forns, 'Abriu coluna para um fornecedor novo preencher pelo link');
   const token = await gerarLink(id, {id:fid});
   if (token) copiar(textoWhats(d, {}, token, M.itens.length), 'Link do fornecedor novo copiado com a mensagem. É só colar no WhatsApp dele.');
 }
@@ -1668,7 +1722,7 @@ async function excluir(id){
 }
 async function enviarAnexos(id,f,arquivos){
   const ok = arquivos.filter(a=>/pdf|image\//i.test(a.type) || /\.(pdf|png|jpe?g|webp)$/i.test(a.name));
-  if (!ok.length){ toast('Só PDF ou imagem.'); return; }
+  if (!ok.length){ toast('Só PDF ou imagem.'); return []; }
   const novos = [];
   for (const file of ok){
     if (file.size > 32*1024*1024){ toast(`${file.name} passa de 32 MB.`); continue; }
@@ -1679,10 +1733,11 @@ async function enviarAnexos(id,f,arquivos){
     if (error){ toast('Não foi possível anexar '+file.name+': '+error.message); continue; }
     novos.push({caminho, nome:file.name, tam:file.size});
   }
-  if (!novos.length) return;
+  if (!novos.length) return [];
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
   await salvar(id,{anexos:{[f.id]: atual.concat(novos)}}, `Anexou ${novos.map(n=>n.nome).join(', ')} (${curto(f.nome)})`);
   toast(novos.length>1 ? `${novos.length} arquivos anexados.` : 'Anexado.');
+  return novos;   // quem chamou pode ler o anexo novo na hora (ver carregarNaColuna)
 }
 async function abrirAnexo(a){
   const janela = window.open('', '_blank');
