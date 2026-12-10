@@ -1,4 +1,4 @@
-// Cotações ZR3 — função "drive": o site guarda e lê os arquivos na pasta "Drive de compras"
+// Cotações ZR3 — função "drive": o site guarda e lê os arquivos na pasta "ZR3 - COTAÇÃO"
 // do Google Drive, sem ninguém entrar com conta Google.
 //
 // A função entra no Drive como UMA conta Google da empresa (a dona da pasta), com o
@@ -10,28 +10,46 @@
 // "equipe", com as mesmas regras do site (supabase/equipe.sql):
 //   compras, diretoria, dev ...... leem e gravam tudo, em qualquer obra
 //   gerente_obras ................ lê tudo; grava só nota/foto de entrega
-//   obra ......................... lê e grava só "3 Ordens de compra" e "4 Notas e entregas"
-//                                  (sem preço de fornecedor), e só da obra dele (se tiver obra_id)
+//   obra ......................... lê e grava só OC e NF (sem preço de fornecedor), e só da obra dele (se tiver obra_id)
 //   sem papel .................... nada
 //
 // Pastas (criadas sozinhas, sem duplicar) dentro de DRIVE_RAIZ_ID:
-//   <Obra>/1 Mapas de cotação · 2 Orçamentos dos fornecedores · 3 Ordens de compra · 4 Notas e entregas
+//   P15 - Studio G8/                                   "<código> - <nome>" (obra sem código: só "<nome>")
+//     01 Mapas de cotação/                             todos os mapas da obra; Compras põe aqui o PDF novo do UAU
+//       P15-COT-025 - MAPA - rev0 - 2026-12-08.pdf
+//     02 Cotações/
+//       P15-COT-025 - Joelho, tubo e curva/            uma pasta por cotação
+//         P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-09.pdf
+//         P15-COT-025 - OC-4410 - FORNECEDOR A.pdf
+//         P15-COT-025 - NF - FORNECEDOR A - 2026-12-20.pdf
+//     03 Prévios/
+//       P15-PREV - 2026-12-10 - Porcelanato/           orçamento prévio sem nº do UAU; quando ganha nº,
+//                                                      a pasta vai sozinha para "02 Cotações" com o nome novo
+// O código da obra (P15) vem da coluna "codigo" de public.obras (supabase/drive-pastas.sql).
+// Cada pasta ganha uma marca (appProperties.zr3): renomeada à mão, continua sendo achada.
+// As pastas do jeito antigo ("1 Mapas de cotação", "2 Orçamentos…", "3 Ordens…", "4 Notas…")
+// continuam valendo para abrir arquivo; "arrumar" + "reorganizar" levam tudo para o padrão novo.
 //
 // Ações (POST ...?acao=...): estado · listar · baixar · enviar · renomear (renomeia e/ou muda de pasta)
+//   e, só para o dev: arrumar (leva um arquivo conhecido para o lugar e o nome padrão)
+//   · reorganizar (renomeia a pasta da obra, cria as pastas novas, leva os mapas soltos e
+//     põe na lixeira as pastas antigas que ficaram VAZIAS; arquivo nenhum é apagado)
 //
-// Publicar: Supabase → Edge Functions → Deploy a new function → Via Editor, nome "drive",
-// colar este arquivo inteiro; depois DESLIGAR "Verify JWT" (a função confere o login sozinha).
+// Publicar: Supabase → Edge Functions → drive → Code: colar este arquivo inteiro → Deploy,
+// com "Verify JWT" DESLIGADO (a função confere o login sozinha).
 // Ou: npx supabase functions deploy drive --no-verify-jwt
 //
 // Testes (sem internet, com Drive e Supabase de mentira): node supabase/testes/drive-teste.mjs
 
-const PASTAS: Record<string, string> = {
+const PASTAS_NOVAS: Record<string, string> = { mapas: '01 Mapas de cotação', cotacoes: '02 Cotações', previos: '03 Prévios' };
+const PASTAS_ANTIGAS: Record<string, string> = {
   mapas: '1 Mapas de cotação',
   orcamentos: '2 Orçamentos dos fornecedores',
   oc: '3 Ordens de compra',
   notas: '4 Notas e entregas',
 };
-const PASTA_DO_TIPO: Record<string, string> = { mapa: 'mapas', orcamento: 'orcamentos', oc: 'oc', nota: 'notas' };
+const TIPO_DA_ANTIGA: Record<string, string> = { mapas: 'mapa', orcamentos: 'orcamento', oc: 'oc', notas: 'nota' };
+const TIPOS = ['mapa', 'orcamento', 'oc', 'nota'];
 const PAPEIS = ['compras', 'diretoria', 'dev', 'gerente_obras', 'obra'];
 const MONTAR = ['compras', 'diretoria', 'dev'];
 const PASTA_TIPO = 'application/vnd.google-apps.folder';
@@ -45,6 +63,7 @@ const CAMPOS_ARQ = 'id,name,mimeType,size,createdTime,modifiedTime,webViewLink,p
 
 type Deps = { env: (k: string) => string | undefined, fetch: typeof fetch, agora?: () => number };
 type Eu = { id: string, papel: string | null, obra: string | null, jwt: string, chave: string };
+type Obra = { id: string, nome: string, codigo: string, pasta: string };
 
 function erro(status: number, msg: string): Error {
   return Object.assign(new Error(msg), { status });
@@ -52,36 +71,63 @@ function erro(status: number, msg: string): Error {
 const esc = (s: string) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 export const normal = (s: string) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+/* tira o que o Drive/Windows não aceitam em nome (/ \ : * ? " < > |), junta espaços e corta */
 const limpa = (s: unknown, n: number) => String(s == null ? '' : s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, n).trim();
 
-/* ---------- nomes padrão dos arquivos ---------- */
+/* ---------- nomes padrão das pastas e dos arquivos ---------- */
 const EXT_MIME: Record<string, string> = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/heic': '.heic', 'image/gif': '.gif' };
 export function extensao(nomeOriginal: string, mime: string): string {
   const m = /\.(pdf|png|jpe?g|webp|heic|gif)$/i.exec(String(nomeOriginal || ''));
   if (m) return '.' + m[1].toLowerCase().replace('jpeg', 'jpg');
   return EXT_MIME[String(mime || '').toLowerCase()] || '';
 }
-function dataBR(iso: string, agora: number): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
-  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-  const d = new Date(agora - 3 * 3600 * 1000);   // hora de Brasília
-  return `${String(d.getUTCDate()).padStart(2, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${d.getUTCFullYear()}`;
+/* data "2026-12-10" (aaaa-mm-dd). Data e hora ISO vira o dia de Brasília; sem data, hoje em Brasília. */
+export function dataPadrao(iso: unknown, agora = Date.now()): string {
+  const s = String(iso == null ? '' : iso).trim();
+  let t = NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) t = Date.parse(s);
+  const br = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(s);
+  if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+  const d = new Date((Number.isFinite(t) ? t : agora) - 3 * 3600 * 1000);   // hora de Brasília
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
-/* "Cot 25 - Hidrante PPR - Mapa rev 1.pdf", "Cot 25 - FORNECEDOR A - Orçamento rev 2.pdf",
-   "Cot 25 - OC 4410 - FORNECEDOR A.pdf", "Cot 25 - Nota FORNECEDOR A 10-12-2026.jpg" */
+export const codigoValido = (c: unknown) => /^P\d{2,3}$/.test(String(c || ''));
+const numeroDe = (d: any) => String(d && d.numero != null ? d.numero : '').replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 9);
+const cotIdDe = (d: any) => { const c = String(d && d.cot != null ? d.cot : ''); return /^[A-Za-z0-9_-]{1,80}$/.test(c) ? c : ''; };
+const assuntoDe = (d: any) => limpa(d && (d.assunto || d.material), 40);
+/* "P15-COT-025" · sem código: "COT-025" · prévio sem nº: "P15-PREV" */
+export function prefixo(codigo: string, numero: unknown): string {
+  const c = codigoValido(codigo) ? codigo + '-' : '';
+  const n = String(numero == null ? '' : numero).replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+  return n ? `${c}COT-${n.padStart(3, '0')}` : `${c}PREV`;
+}
+export const nomePastaObra = (nome: string, codigo: string) => codigoValido(codigo) ? `${codigo} - ${limpa(nome, 80)}` : limpa(nome, 80) || 'Sem obra';
+/* pasta da cotação "P15-COT-025 - Joelho, tubo e curva"; do prévio "P15-PREV - 2026-12-10 - Porcelanato" */
+export function nomePastaCot(codigo: string, d: any, agora = Date.now()): string {
+  d = d || {};
+  const num = numeroDe(d), a = assuntoDe(d);
+  if (num) return limpa([prefixo(codigo, num), a].filter(Boolean).join(' - '), 120);
+  if (cotIdDe(d)) return limpa([prefixo(codigo, ''), dataPadrao(d.previoData, agora), a].filter(Boolean).join(' - '), 120);
+  return (codigoValido(codigo) ? codigo + '-' : '') + 'COT-sem nº';
+}
+/* "P15-COT-025 - MAPA - rev0 - 2026-12-08.pdf"        "P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-09.pdf"
+   "P15-COT-025 - OC-4410 - FORNECEDOR A.pdf"           "P15-COT-025 - NF - FORNECEDOR A - 2026-12-20.jpg"
+   d: {codigo, numero, fornecedor, rev, oc, data}. Sem código: "COT-025 - …". Prévio sem nº: "P15-PREV - …". */
 export function nomePadrao(tipo: string, d: any, ext: string, agora = Date.now()): string {
   d = d || {};
-  const num = String(d.numero == null ? '' : d.numero).replace(/\D/g, '');
-  const cot = num ? 'Cot ' + num : 'Cot sem nº';
-  const rev = (n: unknown) => 'rev ' + (Number.isFinite(Number(n)) && Number(n) >= 0 ? Math.floor(Number(n)) : 0);
-  const p = (s: unknown) => limpa(s, 60);
-  let base: string;
-  if (tipo === 'mapa') base = `${cot} - ${p(d.material) || 'Material'} - Mapa ${rev(d.rev)}`;
-  else if (tipo === 'orcamento') base = `${cot} - ${p(d.fornecedor) || 'Fornecedor'} - Orçamento ${rev(d.rev)}`;
-  else if (tipo === 'oc') base = `${cot} - OC ${p(d.oc) || 'sem nº'} - ${p(d.fornecedor) || 'Fornecedor'}`;
-  else base = `${cot} - Nota ${[p(d.fornecedor), dataBR(d.data, agora)].filter(Boolean).join(' ')}`;
-  return limpa(base, 150) + (ext || '');
+  const num = numeroDe(d);
+  const pref = num || cotIdDe(d) ? prefixo(d.codigo, num) : (codigoValido(d.codigo) ? d.codigo + '-' : '') + 'COT-sem nº';
+  const rev = (n: unknown) => 'rev' + (Number.isFinite(Number(n)) && Number(n) >= 0 ? Math.floor(Number(n)) : 0);
+  const forn = limpa(d.fornecedor, 60) || 'FORNECEDOR';
+  const data = dataPadrao(d.data, agora);
+  let partes: string[];
+  if (tipo === 'mapa') partes = [pref, 'MAPA', rev(d.rev), data];
+  else if (tipo === 'orcamento') partes = [pref, 'ORC', forn, rev(d.rev), data];
+  else if (tipo === 'oc') partes = [pref, 'OC-' + (limpa(d.oc, 30).replace(/\s+/g, '') || 'sem nº'), forn];
+  else partes = [pref, 'NF', limpa(d.fornecedor, 60), data].filter(Boolean);
+  return limpa(partes.join(' - '), 150) + (ext || '');
 }
 /* mesmo nome já na pasta: "… (2).pdf", "… (3).pdf" */
 export function nomeLivre(nome: string, existentes: string[]): string {
@@ -94,12 +140,25 @@ export function nomeLivre(nome: string, existentes: string[]): string {
   }
   return nome;
 }
-const jaNoPadrao = (nome: string) => /^Cot\s+(\d+|sem nº)\s+-\s/i.test(String(nome || ''));
+/* já tem nome padrão (o novo ou o antigo "Cot 25 - …"): o arquivo escolhido não é renomeado de novo */
+export const jaNoPadrao = (nome: string) => /^Cot\s+(\d+|sem nº)\s+-\s/i.test(String(nome || ''))
+  || /^(P\d{2,3}-)?(COT-(\d{3,}|sem nº)|PREV)\s-\s/.test(String(nome || ''));
+/* tipo do arquivo pelo nome padrão novo (quando não tem a marca zr3_tipo) */
+function tipoPeloNome(nome: string): string | null {
+  const n = String(nome || '');
+  if (!/^(P\d{2,3}-)?(COT-|PREV)/.test(n)) return null;
+  if (/ - OC-/.test(n)) return 'oc';
+  if (/ - NF( - |\.|$)/.test(n)) return 'nota';
+  if (/ - MAPA - /.test(n)) return 'mapa';
+  if (/ - ORC - /.test(n)) return 'orcamento';
+  return null;
+}
 
 /* ---------- quem pode o quê ---------- */
-export function podeLerPasta(eu: { papel: string | null }, pasta: string | null): boolean {
+/* ler um arquivo deste tipo (mapa, orcamento, oc, nota): a obra não vê preço de fornecedor */
+export function podeLerTipo(eu: { papel: string | null }, tipo: string | null): boolean {
   if (!eu.papel) return false;
-  if (eu.papel === 'obra') return pasta === 'oc' || pasta === 'notas';   // a obra não vê preço de fornecedor
+  if (eu.papel === 'obra') return tipo === 'oc' || tipo === 'nota';
   return true;
 }
 export function podeEnviar(eu: { papel: string | null }, tipo: string): boolean {
@@ -155,19 +214,28 @@ export function criarApp(deps: Deps) {
     const obra = papel === 'obra' ? (String(l.obra_id || '').trim() || null) : null;
     return { id: u.id, papel, obra, jwt, chave };
   }
-  async function nomeDaObra(eu: Eu, obraId: string): Promise<string> {
-    if (!obraId) return 'Sem obra';
+  /* nome e código (P15) da obra. Sem a coluna "codigo" (drive-pastas.sql não rodou), só o nome. Nunca falha. */
+  async function obraInfo(eu: Eu, obraId: string): Promise<Obra> {
+    if (!obraId) return { id: '', nome: 'Sem obra', codigo: '', pasta: 'Sem obra' };
     const base = env('SUPABASE_URL').replace(/\/+$/, '');
     const h = { apikey: eu.chave, authorization: 'Bearer ' + eu.jwt };
-    for (const t of ['obras', 'orcamentos']) {
+    const tentar = async (t: string, campos: string) => {
       try {
-        const r = await f(`${base}/rest/v1/${t}?select=nome&obra_id=eq.${encodeURIComponent(obraId)}`, { headers: h });
-        if (!r.ok) continue;
+        const r = await f(`${base}/rest/v1/${t}?select=${campos}&obra_id=eq.${encodeURIComponent(obraId)}`, { headers: h });
+        if (!r.ok) return undefined;
         const l = await r.json();
-        if (Array.isArray(l) && l[0] && String(l[0].nome || '').trim()) return limpa(l[0].nome, 80);
-      } catch (_) { /* tenta a próxima */ }
+        return Array.isArray(l) ? (l[0] || null) : undefined;
+      } catch (_) { return undefined; }
+    };
+    let l = await tentar('obras', 'nome,codigo');
+    if (l === undefined) l = await tentar('obras', 'nome');
+    if (!l || !String(l.nome || '').trim()) {
+      const o = await tentar('orcamentos', 'nome');
+      if (o && String(o.nome || '').trim()) l = Object.assign({}, l || {}, { nome: o.nome });
     }
-    return limpa(obraId, 80);
+    const nome = l && String(l.nome || '').trim() ? limpa(l.nome, 80) : limpa(obraId, 80);
+    const cod = l && codigoValido(String(l.codigo || '').trim().toUpperCase()) ? String(l.codigo).trim().toUpperCase() : '';
+    return { id: obraId, nome, codigo: cod, pasta: nomePastaObra(nome, cod) };
   }
 
   /* --- Google --- */
@@ -221,6 +289,8 @@ export function criarApp(deps: Deps) {
     }
     return out;
   }
+  const arquivosDe = (pai: string, campos = CAMPOS_ARQ, ordem?: string) =>
+    listar(`'${esc(pai)}' in parents and mimeType != '${PASTA_TIPO}' and trashed = false`, campos, ordem);
   async function meta(id: string, campos = CAMPOS_ARQ): Promise<any> {
     return gj(G + '/files/' + encodeURIComponent(id) + '?' + qs({ fields: campos }));
   }
@@ -231,10 +301,18 @@ export function criarApp(deps: Deps) {
     metas.set(id, { m, em: agora() });
     return m;
   }
+  async function patch(id: string, corpo: Record<string, unknown>, extra: Record<string, string> = {}): Promise<any> {
+    metas.delete(id);
+    return gj(G + '/files/' + encodeURIComponent(id) + '?' + qs(Object.assign({ fields: CAMPOS_ARQ }, extra)), {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(corpo) });
+  }
 
   /* Acha a pasta (pela marca "zr3" que a função põe nela ou pelo nome, sem acento/maiúscula);
-     se não houver e criar = true, cria. Nunca cria duas: uma trava por pasta, e na dúvida vale a mais antiga. */
-  async function pasta(pai: string, chave: string, nome: string, criar: boolean): Promise<string | null> {
+     se não houver e criar = true, cria. Nunca cria duas: uma trava por pasta, e na dúvida vale a mais antiga.
+     outrosNomes: nomes que também valem (ex.: a obra antes de ganhar o código). casa: regra própria de nome
+     (null = só pela marca). */
+  async function pasta(pai: string, chave: string, nome: string, criar: boolean,
+    op: { outrosNomes?: string[], casa?: ((n: string) => boolean) | null } = {}): Promise<string | null> {
     const k = pai + '|' + chave;
     const c = pastas.get(k);
     if (c && agora() - c.em < VIDA) return c.id;
@@ -243,13 +321,14 @@ export function criarApp(deps: Deps) {
     if (andando) return andando;
     const p = (async () => {
       const filhas = await listar(`'${esc(pai)}' in parents and mimeType = '${PASTA_TIPO}' and trashed = false`, 'id,name,appProperties,createdTime', 'createdTime');
+      const nomes = [nome, ...(op.outrosNomes || [])].map(normal).filter(Boolean);
+      const casa = op.casa === null ? () => false : op.casa || ((n: string) => nomes.includes(n));
       let a = filhas.find(x => x.appProperties && x.appProperties.zr3 === chave)
-        || filhas.find(x => normal(x.name) === normal(nome));
+        || filhas.find(x => !(x.appProperties && x.appProperties.zr3) && casa(normal(x.name)));
       if (a) {
         if (!(a.appProperties && a.appProperties.zr3 === chave)) {
           try {   // marca a pasta feita à mão: se alguém renomear, continua sendo achada
-            await gj(G + '/files/' + encodeURIComponent(a.id) + '?' + qs({ fields: 'id' }), {
-              method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appProperties: { zr3: chave } }) });
+            await patch(a.id, { appProperties: { zr3: chave } });
           } catch (_) { /* sem marca, acha pelo nome */ }
         }
         pastas.set(k, { id: a.id, em: agora() });
@@ -266,12 +345,70 @@ export function criarApp(deps: Deps) {
     travas.set(kt, p);
     try { return await p; } finally { travas.delete(kt); }
   }
-  async function pastaDaObra(eu: Eu, obraId: string, chavePasta: string, criar: boolean): Promise<string | null> {
-    const raiz = env('DRIVE_RAIZ_ID');
-    const po = await pasta(raiz, 'obra:' + (obraId || '-'), await nomeDaObra(eu, obraId), criar);
-    if (!po) return null;
-    return pasta(po, 'pasta:' + chavePasta, PASTAS[chavePasta], criar);
+  const esquecer = (pai: string, chave: string) => pastas.delete(pai + '|' + chave);
+  async function pastaObra(ob: Obra, criar: boolean): Promise<string | null> {
+    return pasta(env('DRIVE_RAIZ_ID'), 'obra:' + (ob.id || '-'), ob.pasta, criar, { outrosNomes: [ob.nome] });
   }
+  async function pastaNova(ob: Obra, k: string, criar: boolean): Promise<string | null> {
+    const po = await pastaObra(ob, criar);
+    if (!po) return null;
+    return pasta(po, 'n:' + k, PASTAS_NOVAS[k], criar);
+  }
+  async function pastaAntiga(ob: Obra, k: string): Promise<string | null> {
+    const po = await pastaObra(ob, false);
+    if (!po) return null;
+    return pasta(po, 'pasta:' + k, PASTAS_ANTIGAS[k], false);
+  }
+  /* pasta da cotação (02 Cotações/P15-COT-025 - …) ou do prévio (03 Prévios/P15-PREV - …).
+     Prévio que ganhou nº: a pasta dele vai para "02 Cotações" com o nome novo (os arquivos vão junto). */
+  async function pastaDaCotacao(ob: Obra, dados: any, criar: boolean, renomear = false): Promise<string | null> {
+    const num = numeroDe(dados), cot = cotIdDe(dados);
+    const nome = nomePastaCot(ob.codigo, dados, agora());
+    let pai: string | null, chave: string;
+    if (num) {
+      pai = await pastaNova(ob, 'cotacoes', criar);
+      if (!pai) return null;
+      chave = 'cot:' + num;
+      const pr = normal(prefixo(ob.codigo, num)), sem = normal(prefixo('', num));
+      const casa = (n: string) => n === pr || n.startsWith(pr + ' ') || n === sem || n.startsWith(sem + ' ');   // "COT-025 - …": feita antes do código
+      let id = await pasta(pai, chave, nome, false, { casa });
+      if (!id && cot) {
+        const p03 = await pastaNova(ob, 'previos', false);
+        const pv = p03 ? await pasta(p03, 'prev:' + cot, '', false, { casa: null }) : null;
+        if (pv) {
+          const irmas = (await listar(`'${esc(pai)}' in parents and mimeType = '${PASTA_TIPO}' and trashed = false`, 'id,name')).map(x => x.name);
+          await patch(pv, { name: nomeLivre(nome, irmas), appProperties: { zr3: chave, zr3_prev: cot } }, { addParents: pai, removeParents: p03 as string });
+          esquecer(p03 as string, 'prev:' + cot);
+          pastas.set(pai + '|' + chave, { id: pv, em: agora() });
+          id = pv;
+        }
+      }
+      if (!id && criar) id = await pasta(pai, chave, nome, true, { casa });
+      if (id && renomear) await renomearPasta(id, pai, nome);
+      return id;
+    }
+    pai = await pastaNova(ob, cot ? 'previos' : 'cotacoes', criar);
+    if (!pai) return null;
+    chave = cot ? 'prev:' + cot : 'cot:sem';
+    const id = await pasta(pai, chave, nome, criar, cot ? { casa: null } : {});   // prévio: só pela marca (nomes se repetem)
+    if (id && renomear) await renomearPasta(id, pai, nome);
+    return id;
+  }
+  async function renomearPasta(id: string, pai: string, nome: string): Promise<boolean> {
+    const m = await meta(id, 'id,name');
+    if (m.name === nome) return false;
+    const irmas = (await listar(`'${esc(pai)}' in parents and mimeType = '${PASTA_TIPO}' and trashed = false`, 'id,name')).filter(x => x.id !== id).map(x => x.name);
+    const livre = nomeLivre(nome, irmas);
+    if (livre === m.name) return false;
+    await patch(id, { name: livre });
+    return true;
+  }
+  /* onde o arquivo deste tipo mora */
+  async function destino(ob: Obra, tipo: string, dados: any, criar: boolean, renomear = false): Promise<string | null> {
+    if (tipo === 'mapa') return pastaNova(ob, 'mapas', criar);
+    return pastaDaCotacao(ob, dados, criar, renomear);
+  }
+
   /* Sobe do arquivo até a raiz. null = o arquivo não está dentro da pasta de compras. */
   async function ondeEsta(id: string): Promise<{ arq: any, obraPasta: any, sub: any } | null> {
     const raiz = env('DRIVE_RAIZ_ID');
@@ -291,18 +428,31 @@ export function criarApp(deps: Deps) {
     }
     return null;
   }
+  /* "a:oc" (pasta antiga) · "n:mapas" / "n:cotacoes" / "n:previos" (pasta nova) · null */
   function chaveDaSub(sub: any): string | null {
     if (!sub) return null;
     const ap = (sub.appProperties && sub.appProperties.zr3) || '';
-    if (/^pasta:/.test(ap) && PASTAS[ap.slice(6)]) return ap.slice(6);
-    for (const [k, n] of Object.entries(PASTAS)) if (normal(n) === normal(sub.name)) return k;
+    if (/^pasta:/.test(ap) && PASTAS_ANTIGAS[ap.slice(6)]) return 'a:' + ap.slice(6);
+    if (/^n:/.test(ap) && PASTAS_NOVAS[ap.slice(2)]) return ap;
+    for (const [k, n] of Object.entries(PASTAS_NOVAS)) if (normal(n) === normal(sub.name)) return 'n:' + k;
+    for (const [k, n] of Object.entries(PASTAS_ANTIGAS)) if (normal(n) === normal(sub.name)) return 'a:' + k;
     return null;
   }
-  /* o arquivo pode ser lido/mexido por este login? (obra presa à obra dela; obra só OC e notas) */
-  async function conferirArquivo(eu: Eu, onde: { obraPasta: any, sub: any }) {
-    if (!podeLerPasta(eu, chaveDaSub(onde.sub))) throw erro(403, 'O seu acesso não abre este arquivo.');
+  /* tipo do arquivo: pela pasta antiga, pela "01 Mapas", pela marca zr3_tipo ou pelo nome padrão.
+     Na dúvida, "orcamento" (o mais fechado: a obra não abre). */
+  function tipoDoArquivo(arq: any, sub: any): string {
+    const k = chaveDaSub(sub);
+    if (k && k.startsWith('a:')) return TIPO_DA_ANTIGA[k.slice(2)];
+    if (k === 'n:mapas') return 'mapa';
+    const t = arq && arq.appProperties && arq.appProperties.zr3_tipo;
+    if (TIPOS.includes(t)) return t;
+    return tipoPeloNome(arq && arq.name) || 'orcamento';
+  }
+  /* o arquivo pode ser lido/mexido por este login? (obra presa à obra dela; obra só OC e NF) */
+  async function conferirArquivo(eu: Eu, onde: { arq: any, obraPasta: any, sub: any }) {
+    if (!podeLerTipo(eu, tipoDoArquivo(onde.arq, onde.sub))) throw erro(403, 'O seu acesso não abre este arquivo.');
     if (eu.papel === 'obra' && eu.obra) {
-      const minha = await pasta(env('DRIVE_RAIZ_ID'), 'obra:' + eu.obra, await nomeDaObra(eu, eu.obra), false);
+      const minha = await pastaObra(await obraInfo(eu, eu.obra), false);
       if (!onde.obraPasta || onde.obraPasta.id !== minha) throw erro(403, 'Este arquivo é de outra obra.');
     }
   }
@@ -316,6 +466,19 @@ export function criarApp(deps: Deps) {
     return [...new Uint8Array(b)].slice(0, 20).map(x => x.toString(16).padStart(2, '0')).join('');
   }
   const obraValida = (o: string) => o === '' || /^[a-z0-9]+(-[a-z0-9]+)*$/.test(o) && o.length <= 60;
+  function lerDados(v: unknown): any {
+    if (v && typeof v === 'object') return v;
+    if (typeof v !== 'string' || !v) return {};
+    try { const d = JSON.parse(v); return d && typeof d === 'object' ? d : {}; } catch (_) { throw erro(400, 'Dados do arquivo inválidos.'); }
+  }
+  /* marcas que vão no arquivo: tipo e cotação (para achar e conferir acesso mesmo se renomearem) */
+  function marcasDoArquivo(tipo: string, dados: any): Record<string, string> {
+    const ap: Record<string, string> = { zr3_tipo: tipo };
+    const num = numeroDe(dados), cot = cotIdDe(dados);
+    if (num) ap.zr3_cot = num;
+    if (cot) ap.zr3_doc = cot;
+    return ap;
+  }
 
   /* --- ações --- */
   async function estado(eu: Eu) {
@@ -326,20 +489,40 @@ export function criarApp(deps: Deps) {
       throw e;
     });
     if (raiz.mimeType !== PASTA_TIPO || raiz.trashed) throw erro(503, 'o DRIVE_RAIZ_ID não é uma pasta (ou está na lixeira)');
-    const j = { ligado: true, raiz: { nome: raiz.name, link: 'https://drive.google.com/drive/folders/' + raiz.id } };
+    const j = { ligado: true, padrao: 2, raiz: { nome: raiz.name, link: 'https://drive.google.com/drive/folders/' + raiz.id } };
     estadoOk = { em: agora(), j };
     return j;
   }
-  async function acaoListar(eu: Eu, p: Record<string, string>) {
-    const obra = String(p.obra || '').trim(), chavePasta = String(p.pasta || '');
-    if (!PASTAS[chavePasta]) throw erro(400, 'Pasta inválida.');
+  /* listar: pasta = "mapas" (01 Mapas de cotação da obra) ou "cotacao" (a pasta da cotação; dados = {numero, cot, assunto, previoData};
+     tipo = "orcamento" mostra só os orçamentos). "orcamentos", "oc" e "notas" (site antigo): a pasta antiga, sem criar. */
+  async function acaoListar(eu: Eu, p: Record<string, any>) {
+    const obra = String(p.obra || '').trim(), qual = String(p.pasta || '');
+    if (!['mapas', 'cotacao', 'orcamentos', 'oc', 'notas'].includes(qual)) throw erro(400, 'Pasta inválida.');
     if (!obraValida(obra)) throw erro(400, 'Obra inválida.');
-    if (!podeLerPasta(eu, chavePasta)) throw erro(403, 'O seu acesso não abre esta pasta.');
+    if (qual === 'mapas' && !podeLerTipo(eu, 'mapa')) throw erro(403, 'O seu acesso não abre esta pasta.');
+    if (TIPO_DA_ANTIGA[qual] && qual !== 'mapas' && !podeLerTipo(eu, TIPO_DA_ANTIGA[qual])) throw erro(403, 'O seu acesso não abre esta pasta.');
     if (!podeObra(eu, obra)) throw erro(403, 'Esta pasta é de outra obra.');
-    const id = await pastaDaObra(eu, obra, chavePasta, MONTAR.includes(eu.papel || ''));
+    const criar = MONTAR.includes(eu.papel || '');
+    const ob = await obraInfo(eu, obra);
+    let id: string | null, nome: string, filtro = (t: string) => podeLerTipo(eu, t);
+    if (qual === 'mapas') { id = await pastaNova(ob, 'mapas', criar); nome = ob.pasta + ' / ' + PASTAS_NOVAS.mapas; }
+    else if (qual === 'cotacao') {
+      const dados = lerDados(p.dados);
+      id = await pastaDaCotacao(ob, dados, criar);
+      nome = ob.pasta + ' / ' + (numeroDe(dados) || !cotIdDe(dados) ? PASTAS_NOVAS.cotacoes : PASTAS_NOVAS.previos) + ' / ';
+      const so = String(p.tipo || '');
+      filtro = t => podeLerTipo(eu, t) && (!TIPOS.includes(so) || t === so);
+    } else { id = await pastaAntiga(ob, qual); nome = ob.pasta + ' / ' + PASTAS_ANTIGAS[qual]; }
     if (!id) return { pasta: null, arquivos: [] };
-    const arqs = await listar(`'${esc(id)}' in parents and mimeType != '${PASTA_TIPO}' and trashed = false`, CAMPOS_ARQ, 'createdTime desc');
-    return { pasta: { id, nome: PASTAS[chavePasta], link: 'https://drive.google.com/drive/folders/' + id }, arquivos: arqs.map(arquivoJson) };
+    const sub = qual === 'mapas' ? { appProperties: { zr3: 'n:mapas' } } : qual === 'cotacao' ? null : { appProperties: { zr3: 'pasta:' + qual } };
+    const arqs = (await arquivosDe(id, CAMPOS_ARQ, 'createdTime desc'))
+      .map(a => Object.assign(arquivoJson(a), { tipo: tipoDoArquivo(a, sub) }))
+      .filter(a => filtro(a.tipo));
+    if (qual === 'cotacao') {   // o nome de verdade da pasta (pode ter sido renomeada à mão)
+      const m = await meta(id, 'id,name').catch(() => null);
+      nome += (m && m.name) || nomePastaCot(ob.codigo, lerDados(p.dados), agora());
+    }
+    return { pasta: { id, nome, caminho: nome, link: 'https://drive.google.com/drive/folders/' + id }, arquivos: arqs };
   }
   async function acaoBaixar(eu: Eu, p: Record<string, string>, h: Record<string, string>) {
     const id = String(p.id || '');
@@ -367,16 +550,13 @@ export function criarApp(deps: Deps) {
   }
   async function acaoEnviar(eu: Eu, p: Record<string, string>, req: Request) {
     const tipo = String(p.tipo || '');
-    const chavePasta = PASTA_DO_TIPO[tipo];
     const obra = String(p.obra || '').trim();
-    if (!chavePasta) throw erro(400, 'Tipo de arquivo inválido.');
+    if (!TIPOS.includes(tipo)) throw erro(400, 'Tipo de arquivo inválido.');
     if (!obraValida(obra)) throw erro(400, 'Obra inválida.');
     if (!podeEnviar(eu, tipo)) throw erro(403, 'O seu acesso não grava este tipo de arquivo.');
     if (!podeObra(eu, obra)) throw erro(403, 'Esta cotação é de outra obra.');
     if (eu.papel === 'obra' && eu.obra && !obra) throw erro(403, 'Cotação sem obra: o seu acesso não grava aqui.');
-    let dados: any = {};
-    try { dados = p.dados ? JSON.parse(p.dados) : {}; } catch (_) { throw erro(400, 'Dados do arquivo inválidos.'); }
-    if (!dados || typeof dados !== 'object') dados = {};
+    const dados = lerDados(p.dados);
     const mime = String(req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || 'application/octet-stream';
     if (!(mime === 'application/pdf' || /^image\//.test(mime) || (mime === 'application/octet-stream' && extensao(dados.nomeOriginal, '')))) {
       throw erro(415, 'Só PDF ou imagem.');
@@ -386,19 +566,18 @@ export function criarApp(deps: Deps) {
     const corpo = new Uint8Array(await req.arrayBuffer());
     if (!corpo.length) throw erro(400, 'Arquivo vazio.');
     if (corpo.length > MAX) throw erro(413, 'O arquivo passa de 32 MB.');
-    const idPasta = await pastaDaObra(eu, obra, chavePasta, true) as string;
+    const ob = await obraInfo(eu, obra);
+    const idPasta = await destino(ob, tipo, dados, true) as string;
     // cópia de arquivo antigo (do Supabase): se já foi copiado antes, devolve o mesmo, sem duplicar
-    const ap: Record<string, string> = {};
+    const ap = marcasDoArquivo(tipo, dados);
     if (typeof dados.origem === 'string' && dados.origem) {
       ap.zr3_origem = await hashCurto(dados.origem);
       const ja = await listar(`'${esc(idPasta)}' in parents and trashed = false and appProperties has { key='zr3_origem' and value='${ap.zr3_origem}' }`, CAMPOS_ARQ);
-      if (ja.length) return Object.assign(arquivoJson(ja[0]), { pasta: chavePasta, jaExistia: true });
+      if (ja.length) return Object.assign(arquivoJson(ja[0]), { tipo, jaExistia: true });
     }
-    const num = String(dados.numero == null ? '' : dados.numero).replace(/\D/g, '');
-    if (num) ap.zr3_cot = num;
-    const existentes = (await listar(`'${esc(idPasta)}' in parents and mimeType != '${PASTA_TIPO}' and trashed = false`, 'name')).map(x => x.name);
+    const existentes = (await arquivosDe(idPasta, 'name')).map(x => x.name);
     const mimeFinal = mime === 'application/octet-stream' ? (Object.entries(EXT_MIME).find(([, e]) => e === extensao(dados.nomeOriginal, ''))?.[0] || mime) : mime;
-    const nome = nomeLivre(nomePadrao(tipo, dados, extensao(dados.nomeOriginal, mimeFinal), agora()), existentes);
+    const nome = nomeLivre(nomePadrao(tipo, Object.assign({}, dados, { codigo: ob.codigo }), extensao(dados.nomeOriginal, mimeFinal), agora()), existentes);
     // envio "resumable": serve para qualquer tamanho (o simples vai só até 5 MB)
     const ini = await g(GU + '/files?' + qs({ uploadType: 'resumable', fields: CAMPOS_ARQ }), {
       method: 'POST',
@@ -408,44 +587,110 @@ export function criarApp(deps: Deps) {
         description: dados.nomeOriginal ? 'Arquivo original: ' + limpa(dados.nomeOriginal, 200) : undefined,
       }),
     });
-    const destino = ini.ok ? ini.headers.get('location') : null;
-    if (!destino) throw erro(502, 'O Google Drive não aceitou o envio (' + ini.status + ').');
-    const fim = await g(destino, { method: 'PUT', headers: { 'content-type': mimeFinal }, body: corpo });
+    const destinoUp = ini.ok ? ini.headers.get('location') : null;
+    if (!destinoUp) throw erro(502, 'O Google Drive não aceitou o envio (' + ini.status + ').');
+    const fim = await g(destinoUp, { method: 'PUT', headers: { 'content-type': mimeFinal }, body: corpo });
     if (!fim.ok) throw erro(502, 'O Google Drive não gravou o arquivo (' + fim.status + ').');
     const a = await fim.json();
-    return Object.assign(arquivoJson(Object.assign({ name: nome, mimeType: mimeFinal, size: corpo.length }, a)), { pasta: chavePasta });
+    return Object.assign(arquivoJson(Object.assign({ name: nome, mimeType: mimeFinal, size: corpo.length }, a)), { tipo });
   }
-  /* renomeia para o nome padrão (se ainda não estiver) e/ou leva para a pasta certa da obra */
-  async function acaoRenomear(eu: Eu, p: any) {
-    if (!MONTAR.includes(eu.papel || '')) throw erro(403, 'O seu acesso não arruma arquivos no Drive.');
+  /* renomeia para o nome padrão (se ainda não estiver) e/ou leva para a pasta certa da obra.
+     Com tipo e obra: vai para o lugar do tipo (mapa → 01 Mapas; o resto → pasta da cotação).
+     forcar (arrumar): o nome padrão sempre, mesmo que já tenha um nome padrão (o antigo ou outro). */
+  async function moverArquivo(eu: Eu, p: any, forcar: boolean) {
     const id = String(p.id || '');
     if (!/^[A-Za-z0-9_-]{5,200}$/.test(id)) throw erro(400, 'Arquivo inválido.');
     const onde = await ondeEsta(id);
     if (!onde) throw erro(404, 'Este arquivo não está na pasta de compras do Drive.');
     const a = onde.arq;
+    if (a.mimeType === PASTA_TIPO) throw erro(400, 'Isto é uma pasta, não um arquivo.');
+    const tipo = TIPOS.includes(p.tipo) ? p.tipo : (p.pasta === 'mapas' ? 'mapa' : '');
+    if (forcar && !tipo) throw erro(400, 'Tipo de arquivo inválido.');
+    const dados = Object.assign({}, lerDados(p.dados));
     const corpo: Record<string, unknown> = {};
-    const o: Record<string, string> = { fields: CAMPOS_ARQ };
+    const o: Record<string, string> = {};
     let pastaAlvo = (a.parents || [])[0];
-    if (p.pasta != null && p.obra != null) {
-      const obra = String(p.obra || '').trim(), chavePasta = String(p.pasta || '');
-      if (!PASTAS[chavePasta] || !obraValida(obra)) throw erro(400, 'Pasta inválida.');
-      const alvo = await pastaDaObra(eu, obra, chavePasta, true) as string;
+    let ob: Obra | null = null;
+    if (p.obra != null && (tipo || p.pasta != null)) {
+      const obra = String(p.obra || '').trim();
+      if (!obraValida(obra) || (!tipo && p.pasta != null)) throw erro(400, 'Pasta inválida.');
+      ob = await obraInfo(eu, obra);
+      const alvo = await destino(ob, tipo, dados, true, forcar) as string;
       if (alvo !== pastaAlvo) { o.addParents = alvo; o.removeParents = (a.parents || []).join(','); pastaAlvo = alvo; }
     }
     let nome = typeof p.nome === 'string' ? limpa(p.nome, 150) : '';
-    if (!nome && p.tipo && PASTA_DO_TIPO[p.tipo] && !jaNoPadrao(a.name)) {
-      nome = nomePadrao(p.tipo, Object.assign({}, p.dados || {}, { nomeOriginal: a.name }), extensao(a.name, a.mimeType), agora());
+    if (!nome && tipo && (forcar || !jaNoPadrao(a.name))) {
+      if (!ob) {   // sem obra: usa o código da obra onde o arquivo já está
+        const oid = onde.obraPasta && onde.obraPasta.appProperties && String(onde.obraPasta.appProperties.zr3 || '').replace(/^obra:/, '');
+        ob = oid && oid !== '-' && obraValida(oid) ? await obraInfo(eu, oid) : { id: '', nome: '', codigo: '', pasta: '' };
+      }
+      if (!dados.data && (tipo === 'mapa' || tipo === 'orcamento' || tipo === 'nota') && forcar) dados.data = a.createdTime;
+      nome = nomePadrao(tipo, Object.assign(dados, { codigo: ob.codigo }), extensao(a.name, a.mimeType), agora());
     }
-    if (nome && nome !== a.name) {
-      const outros = (await listar(`'${esc(pastaAlvo)}' in parents and mimeType != '${PASTA_TIPO}' and trashed = false`, 'id,name'))
-        .filter(x => x.id !== id).map(x => x.name);
-      corpo.name = nomeLivre(nome, outros);
+    if (nome) {
+      const outros = (await arquivosDe(pastaAlvo, 'id,name')).filter(x => x.id !== id).map(x => x.name);
+      const livre = nomeLivre(nome, outros);
+      if (livre !== a.name) corpo.name = livre;
     }
-    if (!corpo.name && !o.addParents) return arquivoJson(a);
-    const r = await gj(G + '/files/' + encodeURIComponent(id) + '?' + qs(o), {
-      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(corpo),
-    });
-    return arquivoJson(Object.assign({}, a, r));
+    if (tipo) {
+      const ap = marcasDoArquivo(tipo, dados), velho = a.appProperties || {};
+      if (Object.entries(ap).some(([k, v]) => velho[k] !== v)) corpo.appProperties = ap;
+    }
+    if (!corpo.name && !o.addParents && !corpo.appProperties) return Object.assign(arquivoJson(a), { movido: false, renomeado: false });
+    const r = await patch(id, corpo, o);
+    return Object.assign(arquivoJson(Object.assign({}, a, r)), { movido: !!o.addParents, renomeado: !!corpo.name });
+  }
+  async function acaoRenomear(eu: Eu, p: any) {
+    if (!MONTAR.includes(eu.papel || '')) throw erro(403, 'O seu acesso não arruma arquivos no Drive.');
+    return moverArquivo(eu, p, false);
+  }
+  async function acaoArrumar(eu: Eu, p: any) {
+    if (eu.papel !== 'dev') throw erro(403, 'Só o desenvolvedor reorganiza o Drive.');
+    if (p.obra == null) p.obra = '';
+    return moverArquivo(eu, p, true);
+  }
+  /* reorganizar uma obra no padrão novo: pasta "P15 - Nome", 01/02/03 criadas, PDFs soltos de "1 Mapas de cotação"
+     para "01 Mapas de cotação", e as pastas antigas VAZIAS para a lixeira. Nunca apaga nem mexe em arquivo desconhecido
+     das pastas antigas 2, 3 e 4: a pasta fica, e a lista diz o que sobrou. Pode rodar de novo. */
+  async function acaoReorganizar(eu: Eu, p: any) {
+    if (eu.papel !== 'dev') throw erro(403, 'Só o desenvolvedor reorganiza o Drive.');
+    const obra = String(p.obra || '').trim();
+    if (!obraValida(obra)) throw erro(400, 'Obra inválida.');
+    const ob = await obraInfo(eu, obra);
+    const raiz = env('DRIVE_RAIZ_ID');
+    const res: any = { obra, pasta: ob.pasta, achou: false, renomeada: false, mapasMovidos: 0, lixeira: [] as string[], mantidas: [] as any[] };
+    const po = await pastaObra(ob, false);
+    if (!po) return res;
+    res.achou = true;
+    res.renomeada = await renomearPasta(po, raiz, ob.pasta);
+    const p01 = await pasta(po, 'n:mapas', PASTAS_NOVAS.mapas, true) as string;
+    await pasta(po, 'n:cotacoes', PASTAS_NOVAS.cotacoes, true);
+    await pasta(po, 'n:previos', PASTAS_NOVAS.previos, true);
+    for (const k of Object.keys(PASTAS_ANTIGAS)) {
+      const id = await pasta(po, 'pasta:' + k, PASTAS_ANTIGAS[k], false);
+      if (!id) continue;
+      if (k === 'mapas') {
+        const soltos = (await arquivosDe(id, 'id,name,mimeType,parents', 'createdTime')).filter(x => /pdf/i.test(x.mimeType || '') || /\.pdf$/i.test(x.name || ''));
+        if (soltos.length) {
+          const nomes = (await arquivosDe(p01, 'name')).map(x => x.name);
+          for (const s of soltos) {
+            const livre = nomeLivre(s.name, nomes);
+            nomes.push(livre);
+            await patch(s.id, livre !== s.name ? { name: livre } : {}, { addParents: p01, removeParents: (s.parents || [id]).join(',') });
+            res.mapasMovidos++;
+          }
+        }
+      }
+      const resto = await listar(`'${esc(id)}' in parents and trashed = false`, 'id,name,mimeType');
+      if (!resto.length) {
+        await patch(id, { trashed: true });
+        esquecer(po, 'pasta:' + k);
+        res.lixeira.push(PASTAS_ANTIGAS[k]);
+      } else {
+        res.mantidas.push({ nome: PASTAS_ANTIGAS[k], itens: resto.length, exemplos: resto.slice(0, 5).map(x => x.name) });
+      }
+    }
+    return res;
   }
 
   return async function atender(req: Request): Promise<Response> {
@@ -480,6 +725,8 @@ export function criarApp(deps: Deps) {
       if (acao === 'baixar') return await acaoBaixar(eu, p, h);
       if (acao === 'enviar') return json(await acaoEnviar(eu, p, req));
       if (acao === 'renomear') return json(await acaoRenomear(eu, p));
+      if (acao === 'arrumar') return json(await acaoArrumar(eu, p));
+      if (acao === 'reorganizar') return json(await acaoReorganizar(eu, p));
       throw erro(400, 'Ação desconhecida.');
     } catch (e: any) {
       const st = Number(e && e.status) || 500;

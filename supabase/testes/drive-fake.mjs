@@ -11,7 +11,7 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
   const chamadas = [];
   const novoId = p => (p || 'F') + String(++seq).padStart(6, '0');
   const tempo = () => new Date(relogio += 1000).toISOString();
-  arqs.set(raizId, { id: raizId, name: 'Drive de compras', mimeType: PASTA, parents: ['root'], appProperties: {}, createdTime: tempo(), trashed: false });
+  arqs.set(raizId, { id: raizId, name: 'ZR3 - COTAÇÃO', mimeType: PASTA, parents: ['root'], appProperties: {}, createdTime: tempo(), trashed: false });
 
   const pub = a => {
     const o = { id: a.id, name: a.name, mimeType: a.mimeType, parents: a.parents.slice(), appProperties: Object.assign({}, a.appProperties),
@@ -88,6 +88,7 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
         const corpo = JSON.parse(String(init.body || '{}'));
         if (corpo.name) a.name = corpo.name;
         if (corpo.appProperties) a.appProperties = Object.assign({}, a.appProperties, corpo.appProperties);
+        if ('trashed' in corpo) a.trashed = !!corpo.trashed;
         const add = u.searchParams.get('addParents'), rem = u.searchParams.get('removeParents');
         if (rem) a.parents = a.parents.filter(p => !rem.split(',').includes(p));
         if (add) a.parents.push(add);
@@ -109,12 +110,13 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
   const achar = (paiId, nome) => filhos(paiId).filter(a => a.name === nome);
   const arvore = (id = raizId, n = 0) => filhos(id).sort((a, b) => a.name.localeCompare(b.name))
     .map(a => '  '.repeat(n) + (a.mimeType === PASTA ? '[' + a.name + ']' : a.name) + '\n' + (a.mimeType === PASTA ? arvore(a.id, n + 1) : '')).join('');
-  return { fetch: fetchDrive, raizId, arqs, chamadas, criar, filhos, achar, arvore, PASTA };
+  const naLixeira = () => [...arqs.values()].filter(a => a.trashed);
+  return { fetch: fetchDrive, raizId, arqs, chamadas, criar, filhos, achar, arvore, naLixeira, PASTA };
 }
 
 /* Supabase: /auth/v1/user e /rest/v1/{equipe,obras} conferindo o token de quem chama (como as regras do banco). */
-export function criarSupabaseFalso({ base = 'https://teste.supabase.co', pessoas = {}, obras = [] } = {}) {
-  // pessoas: token -> {id, papel, obra_id}
+export function criarSupabaseFalso({ base = 'https://teste.supabase.co', pessoas = {}, obras = [], semCodigo = false } = {}) {
+  // pessoas: token -> {id, papel, obra_id}; obras: [{obra_id, nome, codigo?}]; semCodigo = banco sem a coluna "codigo" (drive-pastas.sql não rodou)
   const resp = (status, corpo) => new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
   async function fetchSb(url, init = {}) {
     const u = new URL(url), h = new Headers(init.headers || {});
@@ -129,7 +131,9 @@ export function criarSupabaseFalso({ base = 'https://teste.supabase.co', pessoas
     }
     if (u.pathname === '/rest/v1/obras') {
       const oid = (u.searchParams.get('obra_id') || '').replace(/^eq\./, '');
-      return resp(200, obras.filter(o => o.obra_id === oid).map(o => ({ nome: o.nome })));
+      const campos = (u.searchParams.get('select') || 'nome').split(',');
+      if (semCodigo && campos.includes('codigo')) return resp(400, { code: '42703', message: 'column obras.codigo does not exist' });
+      return resp(200, obras.filter(o => o.obra_id === oid).map(o => Object.fromEntries(campos.map(c => [c, o[c] == null ? null : o[c]]))));
     }
     if (u.pathname === '/rest/v1/orcamentos') return resp(200, []);
     return resp(404, { message: 'rota não existe no Supabase falso' });
