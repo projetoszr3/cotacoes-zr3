@@ -905,7 +905,7 @@ function viewDetalhe(id){
     out.push(folhaMapa(id,d,M,edit));
     if (S.leitura && S.leitura.id===id) out.push(painelLeitura(id,d,M));
     out.push(el('div',{class:'grade'}, painelResumo(d,M), painelAprovacao(id,d,M), st.feitas>=3 ? painelOC(id,d,M) : null,
-      k==='cotando' && podeMexer() ? painelLinks(id,d,M) : null, painelAnexos(id,d,M)));
+      k==='cotando' && podeMexer() ? painelLinks(id,d,M) : null));
   }
 
   const obs = el('section',{class:'painel'}, el('h3',{},'Observações'));
@@ -976,7 +976,7 @@ function folhaMapa(id,d,M,edit){
     const th = el('th',{colspan:'2', class:'forn'}, edit
       ? el('div',{class:'fnome'}, campoTxt(f.nome, v=>salvar(id,{fornecedores:{[f.id]:{nome:v}}}), {k:'fn-'+f.id, ph:`Fornecedor ${ix+1}`}),
           el('button',{class:'x', title:'Tirar este fornecedor', 'aria-label':'Tirar fornecedor', onclick:()=>salvar(id,{fornecedores:{[f.id]:null}}, `Tirou o fornecedor ${f.nome||ix+1}`)},'×'))
-      : el('div',{}, maisForn ? nomeComCarregar(id, f, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`) : f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, seloRevisao(f), f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
+      : el('div',{}, nomeComCarregar(id, d, f, f.nome || f.nomeInformado || `Fornecedor ${ix+1}`, maisForn), seloRevisao(f), f.codigo ? el('div',{class:'cod'}, 'cód. '+f.codigo) : null,
           f.viaLink && f.respondeuEm ? el('div',{class:'cod via-link', title: f.nomeInformado && f.nomeInformado!==f.nome ? 'Empresa informada: '+f.nomeInformado : null}, '✓ preenchido pelo fornecedor') : null));
     h1.append(maisForn ? colunaRecebeArquivo(th, id, f) : th);
   }
@@ -1062,6 +1062,7 @@ function folhaMapa(id,d,M,edit){
     el('div',{class:'rolagem'+(edit?'':' so-largo')}, maisForn ? comBotaoNovaColuna(id, forns, el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)) : el('table',{class:'mapa'}, el('thead',{}, h1, h2), tb, pe)),
     edit ? null : mapaCartoes(id,d,M,podeEscolher),
     maisForn ? maisFornCelular(id, d, M) : null,
+    edit ? null : anexosCelular(id, d, M),
     !itens.length ? el('p',{class:'muted'}, 'Nenhum item ainda. Clique em Editar preços e itens.') : null);
 }
 
@@ -1189,10 +1190,51 @@ function antesNaCelula(f, iid, p){
   const a = numOuNada(r.antes[iid]); if (a===p) return null;
   return el('span',{class:'antes'+(a==null||p==null ? '' : p<a ? ' baixou' : ' subiu'), title:`Antes da revisão ${r.n}`}, 'antes '+(a==null ? 'não cotava' : fmtU(a)));
 }
-/* nome do fornecedor no cabeçalho com o "+" ao lado */
-function nomeComCarregar(id, f, nome){
-  return el('div',{class:'fnome-l'}, el('span',{}, nome), botaoCarregar(id, f));
+/* nome do fornecedor no cabeçalho, com o "+" (só enquanto aceita) e o 📎 dos arquivos já recebidos (sempre que houver) */
+function nomeComCarregar(id, d, f, nome, comMais){
+  const anx = botaoAnexos(id, d, f);
+  if (!comMais && !anx) return nome;
+  return el('div',{class:'fnome-l'}, el('span',{}, nome), comMais ? botaoCarregar(id, f) : null, anx);
 }
+
+/* ---- arquivos do orçamento de cada fornecedor (📎 no cabeçalho; no celular, lista embaixo dos cartões) ---- */
+const anexosDe = (d, fid) => { const l = (d.anexos||{})[fid]; return Array.isArray(l) ? l.filter(a=>a && a.caminho) : []; };
+const daPraLer = a => /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'');
+/* lista de arquivos: abrir sempre; "Ler preços" e × só enquanto a cotação aceita mudanças */
+function listaAnexosForn(id, d, f){
+  const pode = aceitaFornecedor(d), lendo = S.leitura && S.leitura.fase==='lendo';
+  return el('ul',{class:'anx-lista'}, anexosDe(d, f.id).map(a=>el('li',{},
+    el('span',{'aria-hidden':'true'}, '📄'),
+    el('a',{class:'link', href:'#', title:'Abrir '+(a.nome||'o arquivo'), onclick:e=>{ e.preventDefault(); abrirAnexo(a); }}, a.nome||'arquivo'),
+    pode && daPraLer(a) ? el('button',{class:'btn mini', type:'button', title:'Lê quantidade e preço de cada linha e liga aos itens da cotação', disabled: lendo ? true : null,
+      onclick:()=>{ S.anxForn = null; lerAnexo(id, f, a); }}, 'Ler preços') : null,
+    pode ? el('button',{class:'x', type:'button', title:'Tirar este arquivo', 'aria-label':'Tirar o arquivo '+(a.nome||''),
+      onclick:async()=>{ await tirarAnexo(id, f, a); }}, '×') : null)));
+}
+const linhaDrive = () => linkDrive() ? el('div',{class:'small muted'}, 'Guardar de vez no ', el('a',{class:'link', href:linkDrive(), target:'_blank', rel:'noopener'}, 'Drive de compras'), '.') : null;
+/* 📎 N no cabeçalho da coluna; o clique abre a listinha */
+function botaoAnexos(id, d, f){
+  const n = anexosDe(d, f.id).length; if (!n) return null;
+  const aberto = !!(S.anxForn && S.anxForn.id===id && S.anxForn.fid===f.id);
+  const b = el('button',{class:'anx-clip', type:'button', 'aria-expanded': aberto ? 'true' : 'false', 'aria-label':`Arquivos do orçamento deste fornecedor (${n})`,
+    title: n>1 ? `${n} arquivos do orçamento deste fornecedor` : '1 arquivo do orçamento deste fornecedor',
+    onclick:()=>{ S.anxForn = aberto ? null : {id, fid:f.id}; render(); }}, '📎 '+n);
+  const pop = !aberto ? null : el('div',{class:'pop-rev anx-pop', role:'dialog', 'aria-label':'Arquivos do orçamento'},
+    el('div',{class:'anx-tit'}, el('b',{}, 'Orçamento de '+((f.nome||f.nomeInformado) ? curto(f.nome||f.nomeInformado) : 'fornecedor'))),
+    listaAnexosForn(id, d, f), linhaDrive());
+  return el('span',{class:'pop-ancora anx-ancora'}, b, pop);
+}
+/* celular: os mesmos arquivos, por fornecedor, embaixo dos cartões */
+function anexosCelular(id, d, M){
+  const fs = M.forns.filter(f=>anexosDe(d, f.id).length); if (!fs.length) return null;
+  return el('div',{class:'anx-cel so-celular'},
+    el('div',{class:'small muted'}, 'Arquivos dos fornecedores'),
+    fs.map((f,ix)=>el('div',{class:'anx-cel-f'}, el('b',{class:'small'}, (f.nome||f.nomeInformado) ? curto(f.nome||f.nomeInformado) : 'Fornecedor'), listaAnexosForn(id, d, f))),
+    linhaDrive());
+}
+document.addEventListener('click', e=>{ if (S.anxForn && !(e.target.closest && e.target.closest('.anx-ancora'))){ S.anxForn = null; render(); } });
+document.addEventListener('keydown', e=>{ if (e.key==='Escape' && S.anxForn){ S.anxForn = null; render(); } });
+window.addEventListener('hashchange', ()=>{ S.anxForn = null; });
 /* soltar o PDF/foto em cima do cabeçalho da coluna = mesmo que clicar no "+" */
 function colunaRecebeArquivo(th, id, f){
   th.title = 'Solte aqui o PDF ou a foto do orçamento deste fornecedor';
@@ -1656,30 +1698,6 @@ function painelEntrega(id,d,M){
       : el('span',{class:'small muted'}, 'Nenhum arquivo.')));
   return p;
 }
-function painelAnexos(id,d,M){
-  const p = el('section',{class:'painel anexos'}, el('h3',{},'Orçamentos recebidos (PDF)'),
-    el('p',{class:'dica-arrastar', style:'margin:-4px 0 0'}, 'Arraste o PDF do WhatsApp Web ou da pasta Downloads para cima do fornecedor. Depois, "Ler preços" preenche a coluna dele.',
-      linkDrive() ? [' Para guardar de vez: ', el('a',{class:'link', href:linkDrive(), target:'_blank', rel:'noopener'}, 'Drive de compras'), '.'] : null));
-  const anexos = d.anexos||{};
-  if (!M.forns.length) p.append(el('p',{class:'muted'},'Sem fornecedores.'));
-  for (const f of M.forns){
-    const lista = Array.isArray(anexos[f.id]) ? anexos[f.id] : [];
-    const inp = el('input',{type:'file', accept:'application/pdf,image/*', multiple:true, hidden:true, onchange:async e=>{ await enviarAnexos(id,f,[...e.target.files]); e.target.value=''; }});
-    const caixa = el('div',{class:'f'},
-      el('div',{class:'barra'}, el('b',{}, f.nome?curto(f.nome):'Fornecedor'), el('span',{class:'esp'}), ehCompras() ? [inp, el('button',{class:'btn mini', onclick:()=>inp.click()}, '+ Anexar')] : null),
-      lista.length ? el('ul',{}, lista.map(a=>el('li',{}, '📄',
-          el('a',{class:'link', href:'#', onclick:e=>{e.preventDefault(); abrirAnexo(a);}}, a.nome||'arquivo'),
-          stKey(d)==='cotando' && ehCompras() && /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'') ? el('button',{class:'btn mini', title:'Lê quantidade e preço de cada linha e liga aos itens da cotação', disabled: S.leitura && S.leitura.fase==='lendo' ? true : null, onclick:()=>lerAnexo(id,f,a)}, 'Ler preços') : null,
-          ehCompras() ? el('button',{class:'x', title:'Tirar anexo', 'aria-label':'Tirar anexo', onclick:()=>tirarAnexo(id,f,a)},'×') : null)))
-        : el('span',{class:'small muted'}, 'Nenhum arquivo.'));
-    if (ehCompras()) caixa.addEventListener('dragover', e=>{ e.preventDefault(); caixa.classList.add('solta'); });
-    caixa.addEventListener('dragleave', ()=>caixa.classList.remove('solta'));
-    if (ehCompras()) caixa.addEventListener('drop', e=>{ e.preventDefault(); caixa.classList.remove('solta'); const fs=[...(e.dataTransfer&&e.dataTransfer.files||[])]; if(fs.length) enviarAnexos(id,f,fs); else toast('Solte um arquivo PDF ou imagem.'); });
-    p.append(caixa);
-  }
-  return p;
-}
-
 /* ---------- PDF: mapa do UAU (cria a cotação) e orçamento do fornecedor (lê os preços) ---------- */
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
 const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -2248,7 +2266,9 @@ async function tirarAnexo(id,f,a){
   const {error} = await sb.storage.from('anexos').remove([a.caminho]);
   if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
-  salvar(id,{anexos:{[f.id]: atual.filter(x=>x.caminho!==a.caminho)}}, `Tirou o anexo ${a.nome}`);
+  const resto = atual.filter(x=>x.caminho!==a.caminho);
+  if (!resto.length && S.anxForn && S.anxForn.fid===f.id) S.anxForn = null;
+  await salvar(id,{anexos:{[f.id]: resto}}, `Tirou o anexo ${a.nome}`);
 }
 
 /* ---------- Recarregar: revisão do mapa de cotação (PDF novo do UAU) e orçamento do fornecedor ---------- */
