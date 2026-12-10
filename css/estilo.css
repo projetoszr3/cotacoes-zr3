@@ -477,3 +477,7 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .pv-itens td{padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}
 .pv-itens .idx{color:var(--muted);width:28px}
 .previo-comprar{border-color:var(--accent)}
+/* avisos (🔔) */
+.btn.avisos-on{border-color:var(--good);color:var(--good);background:var(--good-soft)}
+.avisos-ajuda{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.avisos-ajuda span{flex:1 1 260px}

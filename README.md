@@ -17,7 +17,7 @@ Mapa de cotação digital da ZR3 Empreendimentos. Substitui o mapa impresso do U
 |---|---|
 | Página (HTML/CSS/JS, sem build) | este repositório, publicado no GitHub Pages |
 | Cotações | tabela `cotacoes` no Supabase (Postgres), um JSON por cotação |
-| PDFs de orçamento | pasta privada `anexos` no Supabase Storage |
+| PDFs e fotos (mapa, orçamentos, OC, notas) | Google Drive, pasta "Drive de compras", pela função `drive` do Supabase (veja "Arquivos no Google Drive"). Enquanto o Drive não estiver ligado, e para os arquivos antigos: pasta privada `anexos` no Supabase Storage |
 | Login | Supabase Auth (e-mail e senha, só para usuários criados pelo setor de Projetos) |
 
 Arquivos:
@@ -25,6 +25,8 @@ Arquivos:
 - `index.html`: a página
 - `css/estilo.css`: o visual
 - `js/app.js`: a lógica
+- `js/drive.js` + `css/drive.css`: arquivos no Google Drive (listas das pastas, envio, abrir, cópia dos antigos)
+- `supabase/functions/drive/index.ts`: função do Supabase que entra no Drive da empresa (testes sem internet: `node supabase/testes/drive-teste.mjs`)
 - `js/config.js`: endereço e chave pública do Supabase (**preencher**)
 - `supabase/schema.sql`: tabela, função de mesclar o documento e pasta de anexos
 - `supabase/equipe.sql`: quem é quem (papéis), quem lê, cria e apaga cotação, e as funções que gravam (`cotacao_patch`) e mudam a etapa (`cotacao_etapa`), conferindo o papel de quem grava; também as funções da tela "Equipe e obras" (só o desenvolvedor)
@@ -35,6 +37,7 @@ Arquivos:
 - **PDFs**: "Criar pelo PDF do mapa do UAU" (em Nova cotação) monta a cotação com nº, data, obra, comprador e todos os itens do "Mapa de Cotação" impresso pelo UAU. O "+" no cabeçalho da coluna de cada fornecedor (ou soltar o arquivo em cima dele) anexa o PDF ou a foto do orçamento e já lê quantidade, preço e total de cada linha (PDF com texto direto; PDF escaneado ou foto pela leitura da imagem no próprio navegador, sem mandar o arquivo para fora), liga cada linha ao item da cotação pelo nome e pela quantidade e mostra tudo para conferir antes de gravar. O 📎 ao lado do "+" mostra os arquivos já recebidos daquele fornecedor (abrir, "Ler preços" de novo, tirar).
 - `supabase/orcamento.sql`: orçamento de cada obra (aba Insumos do .xlsm, importado pelo botão "Orçamentos das obras", sem mão de obra) e a ligação IC → código M.xx. Vira a coluna "ZR3 · Orçamento" do mapa, como a coluna da ZR3 no mapa do UAU.
 - `supabase/config.sql`: guarda o link da pasta "Drive de compras" (botão 📁 no alto da lista; o ✎ troca o link). Fica no banco, e não no código, porque este repositório é público.
+- `supabase/push.sql` + `supabase/functions/notificar/`: avisos no celular e no computador (veja "Avisos no celular e no computador")
 
 ## Instalação (uma vez, uns 20 minutos)
 
@@ -154,6 +157,39 @@ Para quando a obra pede preço com antecedência (por exemplo, 2 meses antes de 
 - **Cancelar prévio** pede o motivo; sai da lista (fica em "Ver os cancelados" e dá para reabrir).
 - **Comprar agora** (Compras, diretoria, desenvolvedor) leva a mesma cotação para a etapa 1, com o mesmo histórico. Os preços do prévio viram a revisão anterior de cada fornecedor ("Rev. N" e "antes x" no mapa) e os campos ficam vazios para o preço de agora. Daí para a frente é uma cotação normal; a tela mostra "Começou como orçamento prévio em dd/mm". Se o mapa do UAU chegar depois, use "Recarregar mapa de cotação" (o nº do UAU entra na cotação).
 - No banco: status `previo`, `previo_ok` e `previo_cancelado`, conferidos por `cotacao_etapa` e `cotacao_patch` (`equipe.sql`). Num banco já instalado, rode `previo.sql` **antes** de publicar o site.
+
+## Avisos no celular e no computador (🔔)
+- Na lista de cotações, o botão **🔔 Avisos** liga os avisos **naquele aparelho** (o navegador pergunta se pode). Cada aparelho liga o seu. Tocar de novo desliga; sair do login também desliga.
+- **iPhone**: só funciona pelo atalho na Tela de Início (iOS 16.4 ou mais novo). No Safari, toque em Compartilhar → Adicionar à Tela de Início, abra pelo atalho e toque em 🔔 Avisos.
+- Quem recebe (nunca quem fez a mudança):
+
+| Quando | Quem recebe |
+|---|---|
+| Cotação ou OC para aprovar | Diretoria e desenvolvedor |
+| Cotação ou OC aprovada; cotação ou OC devolvida (com o motivo) | Compras e desenvolvedor |
+| Pedido feito (com a previsão de entrega) | Obra (só a da obra dela; sem obra fixa, todas), gerente de obras e desenvolvedor |
+| Chegou parte do material; tudo chegou | Compras, gerente de obras e desenvolvedor |
+
+- **Número no ícone do app**: o que espera pela pessoa. Diretoria e desenvolvedor: cotações e OCs para aprovar. Compras: aprovadas (cotação e OC) e devolvidas. Gerente de obras: pedidos feitos e entregas parciais; obra: o mesmo, só da obra dela. Atualiza quando chega aviso e quando o site é aberto.
+- Tocar no aviso abre a cotação.
+- Peças: `supabase/push.sql` (aparelhos inscritos, gatilho que chama a função quando a etapa muda, e a lista de quem avisar), `supabase/functions/notificar/index.ts` (Edge Function que entrega o aviso) e `sw.js` (mostra o aviso e põe o número no ícone). A chave pública fica em `js/config.js` (`VAPID_PUBLIC_KEY`; vazia = sem botão). **A chave privada fica só no Supabase** (Edge Functions → Secrets), nunca no código.
+- O gatilho manda para a função só o nº interno da cotação, a etapa de antes e a de agora, com um segredo que nasce sorteado no banco (`push_config`) e nunca sai de lá: a função pergunta ao banco quem avisar, e o banco só responde com o segredo certo. Para parar os avisos sem apagar nada: `update public.push_config set ligado = false;`
+
+### Ligar os avisos (uma vez)
+1. **Edge Functions → Secrets**: crie `VAPID_PUBLIC_KEY` e `VAPID_PRIVATE_KEY` (o par fica num arquivo fora do repositório; a pública é a mesma do `js/config.js`).
+2. **Edge Functions → Deploy a new function → Via Editor**: nome `Notificar` (com N maiúsculo: é o endereço que o push.sql usa), cole o `supabase/functions/notificar/index.ts` e publique. Nas configurações da função, **desligue a verificação de JWT** (quem protege é o segredo).
+3. **SQL Editor**: rode o `supabase/push.sql` (liga também a extensão `pg_net`; se avisar que não conseguiu, ligue em Database → Extensions → pg_net e rode de novo).
+4. Publique o site. Se um aviso não chegar, veja Edge Functions → notificar → Logs.
+
+## Arquivos no Google Drive
+- Todo arquivo que o site guarda vai para a pasta "Drive de compras" do Google Drive da empresa, numa pasta por obra (criadas sozinhas, sem duplicar):
+  - `<Obra>/1 Mapas de cotação`, `2 Orçamentos dos fornecedores`, `3 Ordens de compra`, `4 Notas e entregas`
+  - nomes padrão: `Cot 25 - <material> - Mapa rev 1.pdf`, `Cot 25 - <Fornecedor> - Orçamento rev 2.pdf`, `Cot 25 - OC <nº> - <Fornecedor>.pdf`, `Cot 25 - Nota <fornecedor> <data>.pdf`
+- O site também **lê** dessas pastas: na Nova cotação, depois de escolher a obra, aparece a lista dos mapas da pasta "1 Mapas de cotação" (o mais novo em cima; os já usados ficam marcados) e um clique cria a cotação. O "↻ Recarregar mapa" e o "+" do fornecedor abrem a pasta da obra do mesmo jeito. O arquivo do computador continua valendo e também fica guardado no Drive. O arquivo escolhido no Drive ganha o nome padrão (se ainda não tiver).
+- Ninguém entra com conta Google. Quem entra no Drive é a função `drive` do Supabase, como a conta Google dona da pasta. Ela confere o login e o papel de quem pediu, com as regras da tabela `equipe` (a obra só abre OC e notas, e só da obra dela).
+- Tirar um arquivo da cotação (×) não apaga do Drive: ele continua na pasta.
+- Enquanto a função não estiver publicada ou faltar algum segredo, o site funciona como antes (Supabase Storage). O desenvolvedor vê "Drive desligado" na lista e o motivo na tela "Equipe e obras", onde também fica o botão "Copiar arquivos antigos para o Drive" (pode rodar de novo: não duplica).
+- Para ligar: guia passo a passo fora do repositório ("Cotacoes ZR3 - ligar o Google Drive.txt"). Em resumo: projeto no Google Cloud com a conta dona da pasta, Drive API ligada, tela de consentimento "Em produção", cliente OAuth "App para computador", refresh token pelo script auxiliar e, no Supabase (Edge Functions → Secrets), os segredos `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` e `DRIVE_RAIZ_ID`. Depois, publicar a função `drive` com "Verify JWT" desligado (a função confere o login sozinha). **Nunca** ponha esses valores no repositório.
 
 ## Custos
 O plano grátis do Supabase (500 MB de banco e 1 GB de arquivos) deve bastar para as cotações por bastante tempo. Projetos grátis param depois de uma semana sem uso e voltam com um clique no painel. Se isso atrapalhar, o plano Pro custa US$ 25 por mês.

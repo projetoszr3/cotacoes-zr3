@@ -215,6 +215,154 @@ function botaoDrive(){
     el('button',{class:'btn mini', title:'Trocar o link do Drive', 'aria-label':'Trocar o link do Drive', onclick:definirDrive}, '✎'));
 }
 
+/* ---------- avisos no celular e no computador (🔔) ----------
+   O navegador dá uma "inscrição" (endereço de entrega + chaves), que fica no Supabase (supabase/push.sql).
+   Quando uma cotação muda de etapa, o banco chama a Edge Function "notificar", que manda o aviso
+   (o sw.js mostra). No iPhone só funciona pelo atalho na Tela de Início (iOS 16.4 ou mais novo).
+   Número no ícone = o que espera por mim (o mesmo cálculo do banco, em push_pendentes). */
+const VAPID = String(CFG.VAPID_PUBLIC_KEY || '').trim();
+const ehIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints > 1);
+const ehAtalho = () => !!((window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone===true);
+const temPush = () => !!('serviceWorker' in navigator && window.PushManager && window.Notification);
+const donoAvisos = () => { try { return localStorage.getItem('avisosDe') || ''; } catch(_){ return ''; } };
+const marcarDonoAvisos = uid => { try { if (uid) localStorage.setItem('avisosDe', uid); else localStorage.removeItem('avisosDe'); } catch(_){} };
+function chaveVapidBytes(){
+  const t = VAPID.replace(/-/g,'+').replace(/_/g,'/'), b = atob(t + '='.repeat((4 - t.length % 4) % 4));
+  return Uint8Array.from(b, c=>c.charCodeAt(0));
+}
+function mesmaChave(sub){
+  const k = sub && sub.options && sub.options.applicationServerKey;
+  if (!k) return true;
+  const a = new Uint8Array(k), b = chaveVapidBytes();
+  return a.length===b.length && a.every((x,i)=>x===b[i]);
+}
+async function inscricaoAtual(){
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+async function guardarInscricao(sub){
+  const j = sub.toJSON();
+  const {error} = await sb.rpc('push_salvar', {p_endpoint:j.endpoint, p_p256dh:j.keys && j.keys.p256dh, p_auth:j.keys && j.keys.auth, p_user_agent:navigator.userAgent.slice(0,300)});
+  if (error) throw error;
+}
+/* estado do botão ao entrar: ligado | desligado | bloqueado | iphone (fora do atalho) | iphone-velho; null = sem botão */
+async function lerPush(){
+  const meu = S.me && S.me.id;
+  if (!VAPID || !papel() || !meu){ S.push = null; agendar(); return; }
+  if (!temPush()){ S.push = ehIOS() ? {estado: ehAtalho() ? 'iphone-velho' : 'iphone'} : null; agendar(); return; }
+  if (Notification.permission==='denied'){ S.push = {estado:'bloqueado'}; agendar(); return; }
+  let estado = 'desligado';
+  try {
+    const sub = await inscricaoAtual();
+    if (sub && Notification.permission==='granted' && mesmaChave(sub) && donoAvisos()===meu){
+      estado = 'ligado';
+      guardarInscricao(sub).catch(()=>{});   // confirma no banco (se o banco perdeu, grava de novo)
+    }
+  } catch(_){}
+  if (S.me && S.me.id===meu){ S.push = {estado}; agendar(); }
+}
+function msgAvisos(e){
+  const m = (e && (e.message || e.code)) || String(e || '');
+  if (/push_salvar|schema cache|PGRST202|42883/i.test(m)) return 'Os avisos ainda não foram ligados no servidor. Peça para o Pedro rodar o supabase/push.sql.';
+  if (e && e.name==='NotAllowedError') return 'O navegador não deixou ligar os avisos.';
+  if (e && (e.name==='AbortError' || e.name==='InvalidStateError' || e.name==='NotSupportedError')) return 'Este navegador não conseguiu ligar os avisos. Tente pelo Chrome, Edge ou, no iPhone, pelo atalho do app.';
+  return e && e.code ? msgErro(e) : 'Não foi possível ligar os avisos: ' + m;
+}
+async function registroSW(){
+  let reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) reg = await navigator.serviceWorker.register('sw.js');
+  return Promise.race([navigator.serviceWorker.ready, new Promise((_,n)=>setTimeout(()=>n(new Error('o serviço de avisos do site não respondeu. Recarregue a página.')), 10000))]);
+}
+async function ligarAvisos(){
+  // a permissão é pedida logo no toque (o iPhone exige que venha direto do toque)
+  let perm = Notification.permission;
+  if (perm!=='granted'){
+    try { perm = await Notification.requestPermission(); } catch(_){ perm = 'default'; }
+  }
+  if (perm!=='granted'){
+    S.push = {estado: perm==='denied' ? 'bloqueado' : 'desligado'}; S.pushAjuda = perm==='denied';
+    if (perm!=='denied') toast('Os avisos não foram ligados.');
+    render(); return;
+  }
+  S.push = {estado:'desligado', ocupado:true}; render();
+  try {
+    const reg = await registroSW();
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && !mesmaChave(sub)){ await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:chaveVapidBytes()});
+    await guardarInscricao(sub);
+    marcarDonoAvisos(S.me && S.me.id);
+    S.push = {estado:'ligado'}; S.pushAjuda = false; ultimoNumero = null;
+    toast('Avisos ligados neste aparelho.');
+  } catch(e){ S.push = {estado:'desligado'}; toast(msgAvisos(e)); }
+  render();
+}
+async function desligarAvisos(semPerguntar){
+  if (!semPerguntar && !confirm('Desligar os avisos neste aparelho?')) return;
+  if (S.push) S.push.ocupado = true; render();
+  try {
+    const sub = await inscricaoAtual();
+    if (sub){ await sb.rpc('push_remover', {p_endpoint:sub.endpoint}); await sub.unsubscribe(); }
+  } catch(_){}
+  marcarDonoAvisos(null);
+  if (S.push) S.push = {estado:'desligado'};
+  if (!semPerguntar){ toast('Avisos desligados neste aparelho.'); render(); }
+}
+function cliqueAvisos(){
+  const P = S.push; if (!P || P.ocupado) return;
+  if (P.estado==='ligado') return desligarAvisos();
+  if (P.estado==='desligado') return ligarAvisos();
+  if (P.estado==='bloqueado' && Notification.permission!=='denied') return ligarAvisos();   // liberou nas configurações
+  S.pushAjuda = !S.pushAjuda; render();   // iPhone fora do atalho, iPhone antigo, bloqueado: explica
+}
+function botaoAvisos(){
+  const P = S.push; if (!P) return null;
+  const rot = P.ocupado ? '🔔 Ligando…' : ({ligado:'🔔 Avisos ligados', bloqueado:'🔕 Avisos bloqueados'}[P.estado] || '🔔 Avisos');
+  const dica = {ligado:'Você recebe aviso neste aparelho quando uma cotação precisa de você. Clique para desligar.',
+    desligado:'Receber aviso neste aparelho quando uma cotação precisar de você',
+    bloqueado:'Os avisos estão bloqueados neste navegador. Clique para ver como liberar.'}[P.estado] || 'Como receber avisos neste aparelho';
+  return el('button',{class:'btn'+(P.estado==='ligado' ? ' avisos-on' : ''), id:'btn-avisos', title:dica, 'aria-pressed':String(P.estado==='ligado'), disabled:!!P.ocupado, onclick:cliqueAvisos}, rot);
+}
+function ajudaAvisos(){
+  const P = S.push; if (!S.pushAjuda || !P) return null;
+  const txt = {
+    iphone: ['No iPhone, os avisos só funcionam pelo atalho do app: toque em ', el('b',{},'Compartilhar'), ' → ', el('b',{},'Adicionar à Tela de Início'),
+      ' e abra as Cotações pelo atalho. Lá, toque em 🔔 Avisos.'],
+    'iphone-velho': 'Para receber avisos, atualize o iPhone (iOS 16.4 ou mais novo) e abra as Cotações pelo atalho.',
+    bloqueado: ehIOS() ? 'Os avisos estão bloqueados. Libere em Ajustes → Notificações → Cotações e toque em 🔕 de novo.'
+      : 'Os avisos estão bloqueados neste navegador. Libere no cadeado ao lado do endereço do site (Notificações → Permitir) e toque em 🔕 de novo.',
+  }[P.estado];
+  if (!txt) return null;
+  return el('div',{class:'aviso avisos-ajuda', role:'status'}, el('span',{}, txt), ' ',
+    el('button',{class:'btn mini', onclick:()=>{ S.pushAjuda = false; render(); }}, 'Entendi'));
+}
+/* número no ícone do app: o que espera por mim */
+function pendentesParaMim(){
+  const p = papel(); if (!p) return 0;
+  let n = 0;
+  for (const d of S.docs.values()){
+    const k = stKey(d);
+    if ((p==='diretoria' || p==='dev') && (k==='aprovacao' || k==='oc_aprovacao')) n++;
+    else if (p==='compras' && (k==='aprovada' || k==='oc_aprovada' || devolucaoAtiva(d))) n++;
+    else if ((p==='gerente_obras' || (p==='obra' && daMinhaObra(d))) && (k==='pedido' || k==='entrega')) n++;
+  }
+  return n;
+}
+let ultimoNumero = null;
+function atualizarNumeroIcone(){
+  if (typeof navigator.setAppBadge!=='function') return;
+  if (S.me && (!S.loaded || S.papel===undefined)) return;   // ainda carregando: não mexe
+  const n = S.me ? pendentesParaMim() : 0;
+  if (n===ultimoNumero) return;
+  ultimoNumero = n;
+  (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(()=>{});
+}
+/* tocar no aviso com o site já aberto: o sw.js pede para abrir a cotação */
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e=>{
+  const m = e.data || {};
+  if (m.tipo==='abrir-cotacao' && /^#cot-[A-Za-z0-9]+$/.test(m.url || '')) location.hash = m.url.slice(1);
+});
+
 async function lerOrcamentos(){
   try {
     const [orcs, dp] = await Promise.all([
@@ -419,6 +567,7 @@ function render(){
     const n = app.querySelector('[data-k="'+CSS.escape(chave)+'"]');
     if (n){ n.value = val; n.focus(); try{ n.setSelectionRange(s0,s1); }catch(_){} }
   }
+  atualizarNumeroIcone();
 }
 function renderTopo(){
   const eu = document.getElementById('eu');
@@ -449,6 +598,7 @@ async function lerPapel(){
   if (S.me) S.pedirNome = !!papel() && !S.me.nome;
   if (!S.filtroMexido) S.filtro = filtroInicial();
   agendar();
+  lerPush();
 }
 
 /* ---------- telas de acesso ---------- */
@@ -491,7 +641,10 @@ async function salvarNome(e){
   if (error){ toast('Não foi possível salvar o nome: '+error.message); return; }
   S.me.nome = nome; S.pedirNome = false; render();
 }
-async function sair(){ await sb.auth.signOut(); }
+async function sair(){
+  if (S.push && S.push.estado==='ligado') await desligarAvisos(true);   // outro login neste aparelho não recebe os meus avisos
+  await sb.auth.signOut();
+}
 
 /* ---------- LISTA ---------- */
 function proxNumero(){ let mx=0; for(const d of S.docs.values()) mx=Math.max(mx, Number(d.numero)||0); return mx+1; }
@@ -552,7 +705,8 @@ function viewLista(){
     el('span',{class:'esp'}),
     el('input',{class:'busca', type:'search', id:'busca', 'data-k':'busca', placeholder: !pode('precos') ? 'Buscar nº, obra ou material' : 'Buscar nº, obra, material ou fornecedor', value:S.busca,
       oninput:e=>{S.busca=e.target.value; agendar();}}),
-    podeMexer() ? botaoDrive() : null,
+    botaoAvisos(),
+    podeMexer() ? botaoDrive() : null, driveNotaDev(),
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras') : null,
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU') : null,
     pode('equipe') ? el('button',{class:'btn', onclick:()=>{S.equipeAberta=!S.equipeAberta; if(S.equipeAberta) lerEquipe(); render();}}, S.equipeAberta?'Fechar equipe e obras':'Equipe e obras') : null,
@@ -560,6 +714,7 @@ function viewLista(){
     pode('montar') ? el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; S.aba='cotacoes'; render();}}, S.novaAberta?'Fechar':'+ Nova cotação') : null
   ));
   const av = avisoAcesso(); if (av) out.push(av);
+  const avp = ajudaAvisos(); if (avp) out.push(avp);
   if (S.orcAberto && podeMexer()) out.push(painelOrc());
   if (S.histAberto && podeMexer()) out.push(painelHist());
   out.push(abasLista(docs.length, previos));                            // Cotações | Orçamentos prévios
@@ -788,7 +943,7 @@ async function confirmarOrc(nome){
 /* ---------- NOVA COTAÇÃO: 1) obra  2) PDF do mapa do UAU  (ou, sem PDF, preencher na mão) ----------
    Estado só desta tela, fora do S. fase: 'escolher' | 'lendo' (lendo ou gravando) | 'aviso' (obra diferente) | 'erro' */
 const NOVA = {obra:null, fase:'escolher', msg:'', arq:'', pend:null, manual:false, campos:{}};
-function novaReset(){ NOVA.fase='escolher'; NOVA.msg=''; NOVA.arq=''; NOVA.pend=null; }
+function novaReset(){ NOVA.fase='escolher'; NOVA.msg=''; NOVA.arq=''; NOVA.pend=null; NOVA.origem=null; }
 function formNova(){
   const orcs = obrasAtivas(), carregando = obrasCarregando(), precisaObra = orcs.length > 0;
   if (NOVA.obra && !orcs.some(o=>o.obra_id===NOVA.obra)) NOVA.obra = null;
@@ -809,13 +964,14 @@ function formNova(){
   const passo2 = el('div',{class:'passo'+(podePdf?'':' bloq')},
     el('div',{class:'passo-tit'}, el('span',{class:'n'},'2'), 'Escolha o PDF do mapa de cotação do UAU'),
     el('div',{class:'solta-pdf'}, inp,
-      el('button',{type:'button', class:'btn pri', disabled:!podePdf, onclick:escolherPdf}, 'Escolher o PDF'),
+      el('button',{type:'button', class:'btn pri', disabled:!podePdf, onclick:escolherPdf}, driveLigado() && NOVA.obra ? 'Escolher do computador' : 'Escolher o PDF'),
       el('span',{class:'muted'}, 'ou arraste o PDF para cá'),
       !podePdf && !ocupado ? el('span',{class:'small muted'}, '· '+porQueNao()) : null),
     el('p',{class:'small muted', style:'margin:0'},
       drive ? [el('a',{class:'link', href:drive, target:'_blank', rel:'noopener'},'Abrir o Drive de compras'), ' · '] : null,
       'Se o Drive estiver no computador, a pasta aparece como disco G:.'),
-    el('p',{class:'small muted', style:'margin:0'}, 'Nº, data, comprador, material, empresa, obra e itens vêm do mapa. Não precisa digitar.'));
+    el('p',{class:'small muted', style:'margin:0'}, 'Nº, data, comprador, material, empresa, obra e itens vêm do mapa. Não precisa digitar.'),
+    podePdf || ocupado ? driveListaNova() : null);   // mapas da obra no Google Drive (js/drive.js)
 
   let estado = null;
   if (NOVA.fase==='lendo') estado = el('div',{class:'nova-estado', role:'status'}, el('span',{class:'gira', 'aria-hidden':'true'}), NOVA.msg || 'Lendo o mapa…', NOVA.arq ? el('span',{class:'small'}, NOVA.arq) : null);
@@ -1299,7 +1455,7 @@ function painelEquipe(){
           if (ok){ ADM.nova = {usuario:'', nome:'', cargo:'', papel:'obra', obra:''}; render(); } }}, 'Dar acesso')),
       el('p',{class:'small muted', style:'margin:0'}, 'O usuário tem de existir no Supabase (e-mail usuario@'+DOMINIO_USUARIO+'). Se a pessoa já tiver acesso, os dados dela são trocados pelos novos.')));
   }
-  p.append(bo, be);
+  p.append(bo, be, driveBlocoDev());   // Drive: estado e cópia dos arquivos antigos (js/drive.js)
   return p;
 }
 
@@ -1351,6 +1507,7 @@ function viewDetalhe(id){
     if (d.comprador) meta.append(el('span',{},'Comprador(a) ', el('b',{},d.comprador)));
     if (d.empresa) meta.append(el('span',{}, el('b',{},d.empresa)));
     if (d.obra) meta.append(el('span',{},'Obra ', el('b',{},d.obra)));
+    const lm = linkMapaPdf(d); if (lm) meta.append(lm);   // PDF do mapa guardado no Drive
     const mp = metaPrevio(d); if (mp) meta.append(mp);   // "Começou como orçamento prévio em dd/mm"
   }
   out.push(el('section',{class:'cab'},
@@ -1395,7 +1552,7 @@ function viewDetalhe(id){
       el('ul',{class:'hist', style:'margin-top:10px'}, hist.map(h=>el('li',{}, el('time',{}, fmtDH(h.em)), el('span',{}, (h.porNome||'Alguém da equipe')+': '+h.texto))))))));
 
   if (podeMexer()) out.push(S.confirmarExcluir
-    ? el('div',{class:'confirma'}, el('span',{},`Apagar ${ehPrevio(d) ? 'este orçamento prévio' : d.numero ? `a cotação nº ${d.numero}` : 'esta cotação'} de vez, com os PDFs anexados?`),
+    ? el('div',{class:'confirma'}, el('span',{},`Apagar ${ehPrevio(d) ? 'este orçamento prévio' : d.numero ? `a cotação nº ${d.numero}` : 'esta cotação'} de vez, com os PDFs anexados?`+(driveTemArquivos(d) ? ' (Os arquivos do Google Drive continuam na pasta da obra.)' : '')),
         el('button',{class:'btn perigo', onclick:()=>excluir(id)},'Sim, apagar'),
         el('button',{class:'btn', onclick:()=>{S.confirmarExcluir=false; render();}},'Cancelar'))
     : el('div',{}, el('button',{class:'link', style:'color:var(--bad)', onclick:()=>{S.confirmarExcluir=true; render();}}, 'Excluir esta cotação')));
@@ -1623,6 +1780,7 @@ function carregarOrcamentoFornecedor(id, f){
   if (!aceitaFornecedor(d)){ toast('Esta cotação não aceita mais orçamento novo.'); return; }
   if (S.leitura && S.leitura.fase==='lendo'){ toast('Espere terminar a leitura que está em andamento.'); return; }
   const forn = Object.assign({}, fo, {id:fid});
+  if (driveLigado()){ driveEscolherOrcamento(id, forn); return; }   // pasta "2 Orçamentos" da obra no Drive + computador (js/drive.js)
   const inp = el('input',{type:'file', accept:ACEITA_ORC, hidden:true});
   inp.addEventListener('change', ()=>{ const fs=[...(inp.files||[])]; inp.remove(); if (fs.length) carregarNaColuna(id, forn, fs); });
   document.body.append(inp);   // no corpo da página: o mapa se redesenha e não pode levar o seletor junto
@@ -1675,7 +1833,7 @@ function nomeComCarregar(id, d, f, nome, comMais){
 }
 
 /* ---- arquivos do orçamento de cada fornecedor (📎 no cabeçalho; no celular, lista embaixo dos cartões) ---- */
-const anexosDe = (d, fid) => { const l = (d.anexos||{})[fid]; return Array.isArray(l) ? l.filter(a=>a && a.caminho) : []; };
+const anexosDe = (d, fid) => { const l = (d.anexos||{})[fid]; return Array.isArray(l) ? l.filter(a=>a && (a.caminho || a.driveId)) : []; };
 const daPraLer = a => /\.(pdf|png|jpe?g|webp)$/i.test(a.nome||'');
 /* lista de arquivos: abrir sempre; "Ler preços" e × só enquanto a cotação aceita mudanças */
 function listaAnexosForn(id, d, f){
@@ -2309,10 +2467,11 @@ function assuntoDosItens(itens){
   return top.length ? top.join(', ') + (cont.size>3 ? ' e outros' : '') : 'Importada do UAU';
 }
 /* Entrada única para criar pelo mapa: recebe o PDF como File (seletor ou arrastar) ou Blob + nome
-   (no futuro, o arquivo baixado pelo botão "Buscar no Drive"). Lê, confere e cria. */
-async function novaPorPdf(blob, nome){
+   (o PDF baixado da pasta "1 Mapas de cotação" do Drive, origem = {drive}). Lê, confere e cria. */
+async function novaPorPdf(blob, nome, origem){
   if (NOVA.fase==='lendo') return;
   nome = nome || blob.name || 'mapa.pdf';
+  NOVA.origem = origem || {arquivo: blob};   // de onde veio o PDF: {drive: arquivo do Drive} ou {arquivo: File do computador}
   const falha = msg => { NOVA.fase='erro'; NOVA.msg=msg; NOVA.pend=null; render(); };
   if (!/pdf/i.test(blob.type||'') && !/\.pdf$/i.test(nome)) return falha(`"${nome}" não é PDF. Escolha o PDF do mapa de cotação do UAU.`);
   NOVA.fase='lendo'; NOVA.msg='Lendo o mapa…'; NOVA.arq=nome; NOVA.pend=null; render();
@@ -2338,6 +2497,7 @@ function abrirSeJaExiste(numero){
 /* Grava a cotação com os dados do mapa (sempre a obra do PDF). outraObra = nome da obra escolhida, quando era diferente. */
 async function gravarDeMapa(m, nome, outraObra){
   if (abrirSeJaExiste(m.numero)) return;
+  const origem = NOVA.origem;
   NOVA.fase='lendo'; NOVA.msg='Criando a cotação…'; render();
   try {
     const id = novoId('c'), agora = new Date().toISOString();
@@ -2348,6 +2508,8 @@ async function gravarDeMapa(m, nome, outraObra){
     const doc = { numero: m.numero, data: m.data || hoje(), comprador: m.comprador || ((S.me&&S.me.nome)||''), assunto: assuntoDosItens(m.itens),
       empresa: m.empresa, obra: m.obra, observacoes:'', status:'cotando', itens, fornecedores:forn, precos, escolha:{}, aprovacoes:{}, anexos:{},
       criadoPor:quem().por, criadoEm:agora, atualizadoEm:agora, historico:[Object.assign({em:agora, texto:log}, quem())] };
+    const mapaPdf = await driveMapaDaNova(m, origem, obraDaCotacao({obra:m.obra, empresa:m.empresa}) || NOVA.obra);   // PDF do mapa no Drive (null = sem Drive)
+    if (mapaPdf) doc.mapaPdf = mapaPdf;
     const {error} = await sb.from('cotacoes').insert({id, doc});
     if (error){ NOVA.fase='erro'; NOVA.msg=msgErro(error); render(); return; }
     S.docs.set(id, doc); novaReset(); S.novaAberta=false; location.hash='cot-'+id;
@@ -2444,13 +2606,12 @@ async function lerPdfFornecedor(blob, passo){
 }
 async function lerAnexo(id, f, a){
   const tk = novoId('l');
-  S.leitura = {tk, id, fid:f.id, arquivo:a.nome, fase:'lendo', msg:'Baixando o arquivo…'};
+  S.leitura = {tk, id, fid:f.id, arquivo:a.nomeOriginal||a.nome, fase:'lendo', msg:'Baixando o arquivo…'};
   render(); setTimeout(()=>{ const s=document.getElementById('leitura'); if(s) s.scrollIntoView({behavior:'smooth', block:'start'}); }, 50);
   const vivo = () => S.leitura && S.leitura.tk===tk;
   const passo = msg => { if (vivo()){ S.leitura.msg = msg; agendar(); } };
   try {
-    const {data:blob, error} = await sb.storage.from('anexos').download(a.caminho);
-    if (error || !blob) throw new Error((error && error.message) || 'arquivo não veio');
+    const blob = await baixarArquivo(a);   // Drive (js/drive.js) ou, se antigo, Supabase
     const r = await lerPdfFornecedor(blob, passo);
     if (!vivo()) return;
     if (!r.linhas.length){ Object.assign(S.leitura, {fase:'erro', msg:'Não achei linhas de produto com quantidade, preço e total neste arquivo. Lance os preços à mão em "Editar preços e itens".'}); render(); return; }
@@ -2723,13 +2884,14 @@ async function excluir(id){
   S.docs.delete(id); S.confirmarExcluir=false; location.hash=''; toast('Cotação apagada.');
 }
 /* sobe arquivos para a pasta "anexos" (<cotação>/<pasta>/<arquivo>) e devolve a lista para gravar no documento */
-async function subirArquivos(id, pasta, arquivos){
+async function subirArquivos(id, pasta, arquivos, info){
   const ok = arquivos.filter(a=>/pdf|image\//i.test(a.type) || /\.(pdf|png|jpe?g|webp|heic)$/i.test(a.name));
   if (!ok.length){ toast('Só PDF ou imagem.'); return []; }
   const novos = [];
   for (const file of ok){
     if (file.size > 32*1024*1024){ toast(`${file.name} passa de 32 MB.`); continue; }
     toast('Enviando '+file.name+'…');
+    if (info && await driveLigadoAgora()){ const r = await driveSubir(id, file, info); if (r){ novos.push(r); continue; } }   // Google Drive (js/drive.js)
     const seguro = file.name.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').slice(-80);
     const caminho = `${id}/${pasta}/${Date.now()}-${seguro}`;
     const {error} = await sb.storage.from('anexos').upload(caminho, file, {contentType: file.type || 'application/pdf', upsert:false});
@@ -2740,7 +2902,7 @@ async function subirArquivos(id, pasta, arquivos){
 }
 async function enviarAnexos(id,f,arquivos){
   if (!pode('montar')){ toast('O seu acesso não anexa orçamentos.'); return []; }
-  const novos = await subirArquivos(id, f.id, arquivos);
+  const novos = await subirArquivos(id, f.id, arquivos, {tipo:'orcamento', fid:f.id});
   if (!novos.length) return [];
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
   await salvar(id,{anexos:{[f.id]: atual.concat(novos)}}, `Anexou ${novos.map(n=>n.nome).join(', ')} (${curto(f.nome)})`);
@@ -2748,7 +2910,7 @@ async function enviarAnexos(id,f,arquivos){
   return novos;   // quem chamou pode ler o anexo novo na hora (ver carregarNaColuna)
 }
 async function enviarPdfOC(id,f,arquivos){
-  const novos = await subirArquivos(id, 'oc-'+f.id, arquivos);
+  const novos = await subirArquivos(id, 'oc-'+f.id, arquivos, {tipo:'oc', fid:f.id});
   if (!novos.length) return;
   const d = S.docs.get(id)||{}; const ff = (d.fornecedores||{})[f.id]||{};
   const atual = Array.isArray(ff.ocAnexos) ? ff.ocAnexos : [];
@@ -2756,36 +2918,41 @@ async function enviarPdfOC(id,f,arquivos){
   toast('PDF da OC anexado.');
 }
 async function tirarPdfOC(id,f,a){
-  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
-  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  if (!(await tirarDoArmazem(a))) return;
   const d = S.docs.get(id)||{}; const ff = (d.fornecedores||{})[f.id]||{};
   const atual = Array.isArray(ff.ocAnexos) ? ff.ocAnexos : [];
-  salvar(id,{fornecedores:{[f.id]:{ocAnexos: atual.filter(x=>x.caminho!==a.caminho)}}}, `Tirou o PDF da OC ${a.nome}`);
+  salvar(id,{fornecedores:{[f.id]:{ocAnexos: atual.filter(x=>chaveAnx(x)!==chaveAnx(a))}}}, `Tirou o PDF da OC ${a.nome}`);
 }
 async function enviarNota(id, arquivos){
-  const novos = (await subirArquivos(id, 'notas', arquivos)).map(n=>Object.assign(n, {em:new Date().toISOString(), porNome:quem().porNome}));
+  const novos = (await subirArquivos(id, 'notas', arquivos, {tipo:'nota'})).map(n=>Object.assign(n, {em:new Date().toISOString(), porNome:quem().porNome}));
   if (!novos.length) return;
   const d = S.docs.get(id)||{}; const atual = Array.isArray(d.notas) ? d.notas : [];
   await salvar(id,{notas: atual.concat(novos)}, `Anexou nota fiscal ou foto: ${novos.map(n=>n.nome).join(', ')}`);
   toast('Arquivo anexado.');
 }
 async function tirarNota(id, a){
-  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
-  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  if (!(await tirarDoArmazem(a))) return;
   const d = S.docs.get(id)||{}; const atual = Array.isArray(d.notas) ? d.notas : [];
-  salvar(id,{notas: atual.filter(x=>x.caminho!==a.caminho)}, `Tirou o arquivo ${a.nome}`);
+  salvar(id,{notas: atual.filter(x=>chaveAnx(x)!==chaveAnx(a))}, `Tirou o arquivo ${a.nome}`);
+}
+/* tira o arquivo do armazém: o do Drive fica na pasta (só sai da cotação); o antigo sai do Supabase */
+async function tirarDoArmazem(a){
+  if (ehDrive(a)){ setTimeout(()=>toast('Saiu da cotação. O arquivo continua na pasta do Google Drive.'), 600); return true; }
+  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
+  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return false; }
+  return true;
 }
 async function abrirAnexo(a){
+  if (ehDrive(a)) return driveAbrir(a);   // js/drive.js
   const janela = window.open('', '_blank');
   const {data, error} = await sb.storage.from('anexos').createSignedUrl(a.caminho, 600);
   if (error || !data){ if(janela) janela.close(); toast('Não foi possível abrir o arquivo: '+((error&&error.message)||'')); return; }
   if (janela) janela.location.href = data.signedUrl; else location.href = data.signedUrl;
 }
 async function tirarAnexo(id,f,a){
-  const {error} = await sb.storage.from('anexos').remove([a.caminho]);
-  if (error){ toast('Não foi possível tirar o arquivo: '+error.message); return; }
+  if (!(await tirarDoArmazem(a))) return;
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
-  const resto = atual.filter(x=>x.caminho!==a.caminho);
+  const resto = atual.filter(x=>chaveAnx(x)!==chaveAnx(a));
   if (!resto.length && S.anxForn && S.anxForn.fid===f.id) S.anxForn = null;
   await salvar(id,{anexos:{[f.id]: resto}}, `Tirou o anexo ${a.nome}`);
 }
@@ -2810,7 +2977,7 @@ function barraRecarregar(id, d, M){
   const inp = el('input',{type:'file', accept:'application/pdf,.pdf', hidden:true, onchange:e=>{ const fl=e.target.files[0]; e.target.value=''; if (fl) lerRevMapa(id, fl); }});
   const bMapa = el('button',{class:'btn mini', disabled: ocupado ? true : null,
     title:'Escolha o PDF novo do "Mapa de Cotação" do UAU, ou arraste o PDF para este botão. Mostra o que mudou antes de gravar.',
-    onclick:()=>inp.click()}, ocupado && R.fase==='lendo' ? 'Lendo o mapa…' : '↻ Recarregar mapa de cotação');
+    onclick:()=>driveLigado() ? driveEscolherMapaRev(id) : inp.click()}, ocupado && R.fase==='lendo' ? 'Lendo o mapa…' : '↻ Recarregar mapa de cotação');
   bMapa.addEventListener('dragover', e=>{ e.preventDefault(); bMapa.classList.add('solta'); });
   bMapa.addEventListener('dragleave', ()=>bMapa.classList.remove('solta'));
   bMapa.addEventListener('drop', e=>{ e.preventDefault(); bMapa.classList.remove('solta'); const fl = (e.dataTransfer && e.dataTransfer.files || [])[0]; if (fl) lerRevMapa(id, fl); else toast('Solte o PDF do mapa do UAU.'); });
@@ -2823,9 +2990,9 @@ function barraRecarregar(id, d, M){
   return el('div',{class:'recarregar'}, inp, bMapa, el('span',{class:'pop-ancora'}, bForn, lista));
 }
 
-async function lerRevMapa(id, file){
+async function lerRevMapa(id, file, origem){
   const tk = novoId('r');
-  S.revMapa = {tk, id, fase:'lendo', arquivo:file.name, file, todos:false};
+  S.revMapa = {tk, id, fase:'lendo', arquivo:file.name, file, todos:false, origem:origem||null};   // origem.drive = arquivo do Drive
   S.revForn = null; S.revVer = null;
   render(); setTimeout(()=>{ const s=document.getElementById('rev-mapa'); if (s) s.scrollIntoView({behavior:'smooth', block:'nearest'}); }, 50);
   const vivo = () => S.revMapa && S.revMapa.tk===tk;
@@ -2964,8 +3131,8 @@ async function gravarRevMapa(id){
   R.fase = 'gravando'; render();
   const n = nRevMapa(d) + 1;
   // PDF da revisão: mesma pasta "anexos" do Storage, em <cotação>/mapa/ (o Excluir da cotação já apaga essa pasta)
-  let pdf = null;
-  try {
+  let pdf = await driveGuardarMapaRev(id, d, R, n);   // Google Drive (js/drive.js); null = sem Drive ou falhou: Supabase, como antes
+  if (!pdf) try {
     const seguro = R.arquivo.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').slice(-80);
     const caminho = `${id}/mapa/${Date.now()}-rev${n}-${seguro}`;
     const {error} = await sb.storage.from('anexos').upload(caminho, R.file, {contentType:'application/pdf', upsert:false});
@@ -3026,7 +3193,7 @@ function seloRevMapa(id, d){
         (r.quant||[]).map(x=>el('li',{}, item(x), `: qtd ${fmtQ(x.de)} → ${fmtQ(x.para)}`)),
         (r.outros||[]).map(x=>el('li',{}, x.itemId ? `${x.insumo||'item'}: ${x.campo==='unid'?'unidade':'descrição'} "${x.de}" → "${x.para}"`
           : `${x.rot||x.campo}: ${x.campo==='data' ? fmtData(x.de) : (x.de||'vazio')} → ${x.campo==='data' ? fmtData(x.para) : x.para}`))),
-      r.pdf && r.pdf.caminho ? el('div',{}, '📄 ', el('a',{class:'link', href:'#', onclick:e=>{ e.preventDefault(); abrirAnexo(r.pdf); }}, r.pdf.nome || r.arquivo || 'PDF do mapa'))
+      r.pdf && (r.pdf.caminho || r.pdf.driveId) ? el('div',{}, '📄 ', el('a',{class:'link', href:'#', onclick:e=>{ e.preventDefault(); abrirAnexo(r.pdf); }}, r.pdf.nome || r.arquivo || 'PDF do mapa'))
         : r.arquivo ? el('div',{class:'muted'}, `Arquivo: ${r.arquivo} (PDF não guardado)`) : null))
     : el('div',{class:'muted'}, `Revisão ${N}: sem detalhes guardados.`));
   return el('span',{class:'pop-ancora selo-ancora'}, b, pop);
@@ -3175,9 +3342,9 @@ function pararDeOuvir(){ if (S.canal){ sb.removeChannel(S.canal); S.canal=null; 
 
 function aplicarSessao(sessao){
   const u = sessao && sessao.user;
-  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.obras=undefined; S.equipe=undefined; S.equipeAberta=false; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; pararDeOuvir(); render(); return; }
+  if (!u){ S.me=null; S.papel=undefined; S.papelNome=''; S.cargo=''; S.obraId=null; S.devolver=null; S.docs=new Map(); S.loaded=false; S.hist=new Map(); S.histInfo=undefined; S.histAberto=false; S.convites=new Map(); S.cfg=undefined; S.orcs=undefined; S.obras=undefined; S.equipe=undefined; S.equipeAberta=false; S.orcItens=new Map(); S.depara=new Map(); S.orcAberto=false; S.orcPend=null; S.vinc=null; S.leitura=null; S.push=undefined; S.pushAjuda=false; pararDeOuvir(); render(); return; }
   const mudou = !S.me || S.me.id!==u.id;
-  if (mudou){ S.papel = undefined; S.papelNome = ''; S.cargo = ''; S.obraId = null; S.filtroMexido = false; }
+  if (mudou){ S.papel = undefined; S.papelNome = ''; S.cargo = ''; S.obraId = null; S.filtroMexido = false; S.push = undefined; S.pushAjuda = false; }
   const nome = S.papelNome || (u.user_metadata && u.user_metadata.nome) || '';
   S.me = {id:u.id, email:u.email, nome};
   S.pedirNome = !!papel() && !nome;      // só pede o nome depois de ler a equipe (que já pode ter o nome); sem papel, só olha
