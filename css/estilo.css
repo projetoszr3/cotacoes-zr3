@@ -501,3 +501,20 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .btn.avisos-on{border-color:var(--good);color:var(--good);background:var(--good-soft)}
 .avisos-ajuda{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .avisos-ajuda span{flex:1 1 260px}
+
+/* janela de confirmação no visual da ZR3 (js: perguntar) */
+.zr3-modal-fundo{position:fixed;inset:0;z-index:100;background:rgba(6,10,15,.55);display:grid;place-items:center;padding:20px;animation:zr3-fade .12s ease-out}
+.zr3-modal{background:var(--surface);color:var(--ink);border-radius:var(--r);border-top:4px solid var(--brand);box-shadow:0 24px 60px -12px rgba(6,10,15,.45),0 2px 6px rgba(6,10,15,.12);width:min(440px,100%);padding:20px 22px 18px;animation:zr3-sobe .16s ease-out}
+.zr3-modal.perigo{border-top-color:var(--bad)}
+.zr3-modal-cab{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.zr3-modal-logo{height:34px;width:auto}
+.zr3-modal-ico{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--bad-soft);color:var(--bad);font-weight:700;font-family:var(--font-head)}
+.zr3-modal h2{font-family:var(--font-head);font-weight:600;font-size:18px;letter-spacing:-.01em;margin:0 0 8px;color:var(--brand)}
+.zr3-modal p{margin:0 0 8px;font-size:14px;line-height:1.5;color:var(--muted)}
+.zr3-modal .zr3-modal-dest{color:var(--ink);font-weight:600;background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;word-break:break-word}
+.zr3-modal-bot{display:flex;justify-content:flex-end;gap:10px;margin-top:16px;flex-wrap:wrap}
+.btn.perigo-cheio{background:var(--bad);border-color:var(--bad);color:#fff}
+.btn.perigo-cheio:hover{background:#8E2B2B;border-color:#8E2B2B}
+@keyframes zr3-fade{from{opacity:0}}
+@keyframes zr3-sobe{from{opacity:0;transform:translateY(8px) scale(.98)}}
+@media (max-width:480px){ .zr3-modal-bot .btn{flex:1 1 0} }

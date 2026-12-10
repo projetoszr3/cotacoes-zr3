@@ -298,7 +298,7 @@ async function ligarAvisos(){
   render();
 }
 async function desligarAvisos(semPerguntar){
-  if (!semPerguntar && !confirm('Desligar os avisos neste aparelho?')) return;
+  if (!semPerguntar && !(await perguntar({titulo:'Desligar os avisos?', texto:'Este aparelho para de receber os avisos das cotações. Dá para ligar de novo quando quiser.', sim:'Desligar'}))) return;
   if (S.push) S.push.ocupado = true; render();
   try {
     const sub = await inscricaoAtual();
@@ -1438,7 +1438,7 @@ function painelEquipe(){
           el('td',{}, eu ? el('b',{}, PAPEL_NOME[r.papel]||r.papel) : selPapel(r.papel, e=>mudar(r,'papel',e.target.value), 'eq-p-'+r.user_id)),
           el('td',{}, selObra(r.obra_id||'', e=>mudar(r,'obra_id',e.target.value), 'eq-o-'+r.user_id, r.papel!=='obra')),
           el('td',{style:'text-align:right'}, eu ? null : el('button',{class:'x', title:'Tirar o acesso (o login continua existindo, só fica sem papel)', 'aria-label':'Tirar o acesso de '+(r.nome||''),
-            onclick:()=>{ if (confirm(`Tirar o acesso de ${r.nome}? A pessoa continua com o login, mas só vai poder olhar.`)) rpcDev('equipe_tirar', {p_user_id:r.user_id}, `${r.nome} ficou sem acesso.`); }}, '×')));
+            onclick:async()=>{ if (await perguntar({titulo:`Tirar o acesso de ${r.nome}?`, texto:'A pessoa continua com o login, mas só vai poder olhar.', sim:'Tirar o acesso', perigo:true})) rpcDev('equipe_tirar', {p_user_id:r.user_id}, `${r.nome} ficou sem acesso.`); }}, '×')));
       })))));
     const N = ADM.nova;
     const cx = (campo, ph, extra) => el('input', Object.assign({class:'cell-in', 'data-k':'adm-'+campo, placeholder:ph, 'aria-label':ph, value:N[campo], oninput:e=>{ N[campo]=e.target.value; }}, extra||{}));
@@ -1919,12 +1919,36 @@ function rolagemComTopo(cls, conteudo){
   return [topo, baixo];
 }
 /* apagar a coluna de um fornecedor: sempre pergunta antes (os preços dele nesta cotação somem junto) */
-function apagarFornecedor(id, f, ix){
+async function apagarFornecedor(id, f, ix){
   const nome = f.nome || f.nomeInformado || `Fornecedor ${ix+1}`;
-  if (!confirm(`Apagar a coluna do fornecedor "${nome}"?
-
-Os preços dele nesta cotação somem junto. Isso não dá para desfazer.`)) return;
+  const sim = await perguntar({titulo:'Apagar a coluna do fornecedor?', destaque:nome,
+    texto:'Os preços dele nesta cotação somem junto. Isso não dá para desfazer.', sim:'Apagar coluna', perigo:true});
+  if (!sim) return;
   salvar(id, {fornecedores:{[f.id]:null}}, `Apagou a coluna do fornecedor ${nome}`);
+}
+/* janela de confirmação no visual da ZR3 (no lugar do confirm() do navegador). Devolve true/false.
+   Esc, clique fora ou "Cancelar" = não. O foco começa no "Cancelar", para um Enter sem querer não apagar nada. */
+function perguntar({titulo, texto='', destaque='', sim='Confirmar', nao='Cancelar', perigo=false}={}){
+  return new Promise(ok=>{
+    const antes = document.activeElement;
+    let fundo;
+    const fim = v => { document.removeEventListener('keydown', tecla, true); fundo.remove(); if (antes && antes.focus) try { antes.focus(); } catch(_){} ok(v); };
+    const bNao = el('button',{class:'btn', type:'button', onclick:()=>fim(false)}, nao);
+    const bSim = el('button',{class:'btn '+(perigo ? 'perigo-cheio' : 'pri'), type:'button', onclick:()=>fim(true)}, sim);
+    const caixa = el('div',{class:'zr3-modal'+(perigo ? ' perigo' : ''), role:'alertdialog', 'aria-modal':'true', 'aria-labelledby':'zr3-modal-t', 'aria-describedby':'zr3-modal-d'},
+      el('div',{class:'zr3-modal-cab'}, el('img',{src:'icones/logo-zr3.svg', alt:'', class:'zr3-modal-logo'}), perigo ? el('span',{class:'zr3-modal-ico', 'aria-hidden':'true'}, '!') : null),
+      el('h2',{id:'zr3-modal-t'}, titulo || 'Tem certeza?'),
+      el('div',{id:'zr3-modal-d'}, destaque ? el('p',{class:'zr3-modal-dest'}, destaque) : null, texto ? el('p',{}, texto) : null),
+      el('div',{class:'zr3-modal-bot'}, bNao, bSim));
+    fundo = el('div',{class:'zr3-modal-fundo', onclick:e=>{ if (e.target===fundo) fim(false); }}, caixa);
+    const tecla = e => {
+      if (e.key==='Escape'){ e.preventDefault(); fim(false); }
+      else if (e.key==='Tab'){ const bs=[bNao,bSim]; const k=bs.indexOf(document.activeElement); e.preventDefault(); bs[(k+(e.shiftKey?-1:1)+bs.length)%bs.length].focus(); }
+    };
+    document.addEventListener('keydown', tecla, true);
+    document.body.append(fundo);
+    bNao.focus();
+  });
 }
 /* celular: os mesmos dois "+", numa linha embaixo dos cartões */
 function maisFornCelular(id, d, M){
