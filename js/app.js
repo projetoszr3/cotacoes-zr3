@@ -1300,7 +1300,7 @@ function pedirHist(ics){
       grupos.get(ch).cs.push({data:x.data, fornecedor:x.fornecedor, preco:Number(x.preco), qtde:x.qtde==null?null:Number(x.qtde), obra_nome:x.obra_nome});
     }
     for (const k of falta) S.hist.set(k, []);
-    for (const g of grupos.values()) S.hist.get(g.k).push(resumirHist(g.k, g.u, g.cs));
+    for (const g of grupos.values()){ if (!S.hist.has(g.k)) S.hist.set(g.k, []); S.hist.get(g.k).push(resumirHist(g.k, g.u, g.cs)); }
   }).catch(error=>{
     if (!/compras_uau|schema cache|does not exist|PGRST205/i.test((error && error.message)||'')) toast('Não foi possível ler o histórico do UAU: '+((error && error.message)||error));
     falta.forEach(k=>S.hist.set(k, []));
