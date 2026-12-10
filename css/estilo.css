@@ -235,7 +235,7 @@ button.c-forn:active{background:var(--surface-2)}
 /* coluna ZR3 · Orçamento */
 .mapa th.zr3,.mapa td.zr3{background:#EEF3FA}
 .mapa thead th.zr3{min-width:150px;color:var(--brand)}
-.mapa .zr3-sel{font:inherit;font-size:12px;font-weight:600;color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:2px 4px;margin-top:3px;max-width:150px}
+.mapa .zr3-obra{font-size:12px;font-weight:600;color:var(--ink);margin:3px auto 0;max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mapa td.zr3{color:var(--muted)}
 .mapa td.zr3-tot{color:var(--brand);font-weight:700}
 .mapa .zr3-cod{display:flex;justify-content:flex-end;align-items:center;gap:2px;font-size:10.5px}

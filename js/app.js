@@ -174,9 +174,9 @@ function pedirOrcItens(oid){
 }
 const listaOrcs = () => Array.isArray(S.orcs) ? S.orcs : [];
 const OBRA_PARADAS = new Set(['residencial','obra','material','materiais','studio','edificio','scp','ltda','me','zr3','empreendimentos','administradora','bens','comercial','marketing','r0','r1','r2','r3']);
+/* a obra vem sempre do mapa de cotação (campo Obra/Empresa), sem escolher na mão */
 function obraDaCotacao(d){
   const orcs = listaOrcs(); if (!orcs.length) return null;
-  if (d.orcamentoObra && orcs.some(o=>o.obra_id===d.orcamentoObra)) return d.orcamentoObra;
   const tk = s => new Set(tokens(s).filter(w=>!OBRA_PARADAS.has(w)));
   const alvo = tk([d.obra, d.empresa].join(' '));
   let melhor = null, pts = 0;
@@ -890,11 +890,9 @@ function cabZR3(id, d, M){
   const titulo = el('div',{}, 'ZR3 · Orçamento');
   if (S.orcs && S.orcs.erro==='falta-tabela') return [titulo, el('div',{class:'cod'}, 'falta rodar orcamento.sql')];
   if (!orcs.length) return [titulo, el('div',{class:'cod'}, S.orcs===undefined ? 'carregando…' : 'nenhum orçamento importado')];
-  const sel = el('select',{class:'zr3-sel', 'aria-label':'Orçamento de qual obra', title:'Orçamento de qual obra', disabled: d.status==='pedido',
-    onchange:e=>salvar(id,{orcamentoObra:e.target.value}, 'Comparou com o orçamento de '+((orcs.find(o=>o.obra_id===e.target.value)||{}).nome||e.target.value))},
-    orcs.map(o=>{ const op=el('option',{value:o.obra_id}, o.nome); if(o.obra_id===M.obraOrc) op.selected=true; return op; }));
-  if (!M.obraOrc) sel.prepend(el('option',{value:'', selected:true}, 'escolha a obra'));
-  return [titulo, sel];
+  const o = orcs.find(x=>x.obra_id===M.obraOrc);
+  if (!o) return [titulo, el('div',{class:'cod', title:'Obra do mapa: '+(d.obra||'—')}, 'sem orçamento desta obra')];
+  return [titulo, el('div',{class:'zr3-obra', title:'Puxado da obra do mapa de cotação: '+(d.obra||d.empresa||'—')}, o.nome)];
 }
 function celulasZR3(id, d, it, pi){
   const o = pi.orc;
