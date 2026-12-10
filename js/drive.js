@@ -13,9 +13,15 @@ const driveNumCot = d => (d && d.numero) ? 'nº '+d.numero : 'sem nº';
    (o antigo, do Supabase: {caminho, nome, tam}). Os dois abrem. Mapa original: doc.mapaPdf. */
 "use strict";
 
-const DRIVE_PASTAS = {mapas:'1 Mapas de cotação', orcamentos:'2 Orçamentos dos fornecedores', oc:'3 Ordens de compra', notas:'4 Notas e entregas'};
-/* estado: undefined (não conferido) | 'conferindo' | {ligado, motivo, raiz} */
-const DRV = {estado:undefined, uid:null, p:null, listas:new Map(), modal:null, mig:null, falhou:null};
+/* Pastas no padrão novo (função com estado.padrao = 2):
+     ZR3 - COTAÇÃO/00 Base/Histórico UAU
+     P15 - Studio G8/00 Orçamento da obra · 01 Mapas de cotação · 02 Cotações/P15-COT-025 - <assunto> · 03 Prévios/P15-PREV - <data> - <assunto>
+   Com a função antiga (sem "padrao"), o site usa as pastas antigas, como antes. */
+const DRIVE_PASTAS = {mapas:'01 Mapas de cotação', cotacao:'02 Cotações', orcobra:'00 Orçamento da obra', historico:'Histórico UAU',
+  orcamentos:'2 Orçamentos dos fornecedores', oc:'3 Ordens de compra', notas:'4 Notas e entregas'};
+/* estado: undefined (não conferido) | 'conferindo' | {ligado, motivo, raiz, padrao} */
+const DRV = {estado:undefined, uid:null, p:null, listas:new Map(), modal:null, mig:null, falhou:null, reorg:null};
+const driveP2 = () => !!(DRV.estado && DRV.estado.ligado && DRV.estado.padrao >= 2);
 
 /* ---------- chamada à função ---------- */
 function driveUrl(acao, q){
@@ -49,7 +55,7 @@ function driveVerificar(forcar){
   if (!forcar && DRV.uid===S.me.id && DRV.estado!==undefined) return;
   const uid = DRV.uid = S.me.id; DRV.estado = 'conferindo';
   DRV.p = driveJson('estado', {tempo:15000})
-    .then(j=>{ if (DRV.uid===uid) DRV.estado = j && j.ligado ? {ligado:true, raiz:j.raiz||null} : {ligado:false, motivo:(j && j.motivo) || 'a função não disse o motivo'}; })
+    .then(j=>{ if (DRV.uid===uid) DRV.estado = j && j.ligado ? {ligado:true, raiz:j.raiz||null, padrao:Number(j.padrao)||1} : {ligado:false, motivo:(j && j.motivo) || 'a função não disse o motivo'}; })
     .catch(e=>{ if (DRV.uid===uid) DRV.estado = {ligado:false, motivo: e.status ? e.message : 'a função "drive" não respondeu (ainda não foi publicada no Supabase?)'}; })
     .then(()=>{ if (DRV.uid===uid){ agendar(); driveDesenharModal(); } });
 }
@@ -73,16 +79,22 @@ function driveTemArquivos(d){
     ...Object.values(d.fornecedores||{}).flatMap(f=>(f && Array.isArray(f.ocAnexos)) ? f.ocAnexos : []), ...revisoesMapa(d).map(r=>r.pdf)];
   return l.some(ehDrive);
 }
-/* nome do fornecedor para o nome do arquivo: o da coluna; coluna em branco = o nome do arquivo recebido */
+/* nome do fornecedor para o nome do arquivo: o da coluna do mapa (a função tira os caracteres que o Drive
+   não aceita); coluna em branco = o nome do arquivo recebido */
 function nomeFornDrive(f, arq){
   const n = f && (f.nome || f.nomeInformado);
-  return n ? curto(n) : (nomeDoArquivo(arq||'') || 'Fornecedor').toUpperCase().slice(0,40);
+  return n ? String(n).replace(/\s+/g,' ').trim().slice(0,60) : (nomeDoArquivo(arq||'') || 'Fornecedor').toUpperCase().slice(0,40);
 }
-/* dados para o nome padrão ("Cot 25 - … ") — a função monta o nome */
-function dadosDrive(d, info, nomeOriginal){
+/* a cotação, para a função achar a pasta dela: pelo nº (02 Cotações) ou, sem nº, pelo id interno (03 Prévios) */
+const cotDrive = (d, id) => ({numero:d.numero||null, cot:id||'', assunto:d.assunto||'', material:d.assunto||'',
+  previoData: objPrevio(d).criadoEm || d.criadoEm || d.data || ''});
+const idDoDoc = d => { for (const [k, v] of S.docs) if (v===d) return k; return ''; };
+/* dados para o nome padrão ("P15-COT-025 - ORC - …") — a função monta o nome */
+function dadosDrive(d, info, nomeOriginal, id){
   const fs = d.fornecedores || {};
   const f = info.fid ? fs[info.fid] : null;
-  const x = {numero:d.numero, material:d.assunto||'', nomeOriginal:nomeOriginal||''};
+  const x = Object.assign(cotDrive(d, id || idDoDoc(d)), {nomeOriginal:nomeOriginal||''});
+  if (info.data) x.data = info.data;
   if (info.tipo==='orcamento'){
     x.fornecedor = nomeFornDrive(f, nomeOriginal);
     const temPreco = Object.values((d.precos||{})[info.fid]||{}).some(v=>typeof v==='number');
@@ -99,7 +111,7 @@ function dadosDrive(d, info, nomeOriginal){
 async function driveSubir(id, file, info){
   const d = S.docs.get(id) || {};
   try {
-    const r = await driveJson('enviar', {q:{obra:obraDoc(d)||'', tipo:info.tipo, dados:dadosDrive(d, info, file.name)}, corpo:file, tipo:file.type||'application/octet-stream', tempo:180000});
+    const r = await driveJson('enviar', {q:{obra:obraDoc(d)||'', tipo:info.tipo, dados:dadosDrive(d, info, file.name, id)}, corpo:file, tipo:file.type||'application/octet-stream', tempo:180000});
     return anxDoDrive(r, {tam:file.size, nomeOriginal:file.name});
   } catch(e){
     DRV.falhou = {em:new Date().toISOString(), msg:e.message};
@@ -150,13 +162,14 @@ function usoDoArquivo(arq, comNome){
 }
 
 /* ---------- lista de uma pasta da obra ---------- */
-const chaveLista = (obra, pasta) => (obra||'-')+'|'+pasta;
-function driveListar(obra, pasta, forcar){
-  const k = chaveLista(obra, pasta), L = DRV.listas.get(k);
+/* extra: {dados, tipo} da pasta da cotação ("cotacao": a função acha a pasta pelo nº ou pelo id do prévio) */
+const chaveLista = (obra, pasta, extra) => (obra||'-')+'|'+pasta+(extra ? '|'+JSON.stringify(extra) : '');
+function driveListar(obra, pasta, forcar, extra){
+  const k = chaveLista(obra, pasta, extra), L = DRV.listas.get(k);
   if (!forcar && L && (L.fase==='carregando' || (L.fase==='pronto' && Date.now()-L.em < 30000))) return;
   DRV.listas.set(k, Object.assign({}, L||{}, {fase:'carregando'}));
-  driveJson('listar', {q:{obra:obra||'', pasta}})
-    .then(j=>DRV.listas.set(k, {fase:'pronto', arquivos:(j && j.arquivos)||[], link:j && j.pasta ? j.pasta.link : '', em:Date.now()}))
+  driveJson('listar', {q:Object.assign({obra:obra||'', pasta}, extra||{})})
+    .then(j=>DRV.listas.set(k, {fase:'pronto', arquivos:(j && j.arquivos)||[], link:j && j.pasta ? j.pasta.link : '', caminho:j && j.pasta ? j.pasta.caminho||'' : '', em:Date.now()}))
     .catch(e=>DRV.listas.set(k, {fase:'erro', msg:e.message, em:Date.now()}))
     .then(()=>{ agendar(); driveDesenharModal(); });
 }
@@ -164,10 +177,10 @@ const ehPdf = a => /pdf/i.test(a.mime||'') || /\.pdf$/i.test(a.nome||'');
 const ehPdfOuImagem = a => ehPdf(a) || /^image\//i.test(a.mime||'') || /\.(png|jpe?g|webp|heic)$/i.test(a.nome||'');
 /* op: {aceita(arq), usado(arq) -> texto|null, aoClicar(arq), ocupado: id do arquivo sendo aberto | true} */
 function driveListaEl(obra, pasta, op){
-  const L = DRV.listas.get(chaveLista(obra, pasta));
-  if (!L) driveListar(obra, pasta);
-  const atualizar = el('button',{type:'button', class:'link small', title:'Ler a pasta de novo', onclick:()=>{ driveListar(obra, pasta, true); agendar(); driveDesenharModal(); }}, '↻ Atualizar');
-  const nomePasta = (obra ? nomeObra(obra) : 'Sem obra') + ' / ' + DRIVE_PASTAS[pasta];
+  const L = DRV.listas.get(chaveLista(obra, pasta, op.extra));
+  if (!L) driveListar(obra, pasta, false, op.extra);
+  const atualizar = el('button',{type:'button', class:'link small', title:'Ler a pasta de novo', onclick:()=>{ driveListar(obra, pasta, true, op.extra); agendar(); driveDesenharModal(); }}, '↻ Atualizar');
+  const nomePasta = (L && L.caminho) || (pasta==='historico' ? '00 Base' : obra ? nomeObra(obra) : 'Sem obra') + ' / ' + DRIVE_PASTAS[pasta];
   const cab = el('div',{class:'drv-cab small muted'}, '📁 ',
     L && L.link ? el('a',{class:'link', href:L.link, target:'_blank', rel:'noopener', title:'Abrir a pasta no Google Drive'}, nomePasta) : nomePasta, ' · ', atualizar);
   if (!L || L.fase==='carregando' && !L.arquivos) return el('div',{class:'drv-lista'}, cab, el('p',{class:'small muted drv-vazio', role:'status'}, el('span',{class:'gira', 'aria-hidden':'true'}), ' Lendo a pasta do Drive…'));
@@ -208,7 +221,7 @@ async function driveMapaParaNova(arq){
    o do computador é gravado na pasta. null = sem Drive (fica como antes: só o nome no histórico). */
 async function driveMapaDaNova(m, origem, obra){
   if (!origem || !(await driveLigadoAgora())) return null;
-  const dados = {numero:m.numero, material:assuntoDosItens(m.itens), rev:0};
+  const dados = {numero:m.numero, material:assuntoDosItens(m.itens), assunto:assuntoDosItens(m.itens), rev:0};
   const arq = origem.drive;
   try {
     if (arq){
@@ -234,10 +247,10 @@ function linkMapaPdf(d){
 }
 
 /* ---------- janela "Escolher arquivo" (Recarregar mapa e "+" do fornecedor) ---------- */
-/* op: {titulo, sub, obra, pasta, aceita, accept, usado, aoDrive(arq) async, aoComputador(File[])} */
+/* op: {titulo, sub, obra, pasta, extra, topo() (elemento acima da lista), pe (texto do rodapé), aceita, accept, usado, aoDrive(arq) async, aoComputador(File[])} */
 function driveEscolher(op){
   DRV.modal = Object.assign({ocupado:null}, op);
-  driveListar(op.obra, op.pasta);
+  driveListar(op.obra, op.pasta, false, op.extra);
   driveDesenharModal();
   setTimeout(()=>{ const b = document.querySelector('#drv-modal .drv-arq, #drv-modal .btn.pri'); if (b) b.focus(); }, 30);
 }
@@ -255,7 +268,8 @@ function driveDesenharModal(){
     el('div',{class:'barra'}, el('h3',{style:'margin:0'}, M.titulo), el('span',{class:'esp'}),
       el('button',{type:'button', class:'x', 'aria-label':'Fechar', disabled: M.ocupado ? true : null, onclick:driveFecharModal}, '×')),
     M.sub ? el('p',{class:'small muted', style:'margin:0'}, M.sub) : null,
-    driveListaEl(M.obra, M.pasta, {aceita:M.aceita, usado:M.usado, ocupado:M.ocupado, aoClicar:async arq=>{
+    M.topo ? M.topo() : null,
+    driveListaEl(M.obra, M.pasta, {extra:M.extra, aceita:M.aceita, usado:M.usado, ocupado:M.ocupado, aoClicar:async arq=>{
       if (DRV.modal!==M || M.ocupado) return;
       M.ocupado = arq.id; driveDesenharModal();
       try { await M.aoDrive(arq); if (DRV.modal===M) driveFecharModal(); }
@@ -263,19 +277,21 @@ function driveDesenharModal(){
     }}),
     el('div',{class:'barra drv-pe'}, inp,
       el('button',{type:'button', class:'btn pri', disabled: M.ocupado ? true : null, onclick:()=>inp.click()}, '💻 Do computador…'),
-      el('span',{class:'small muted'}, 'Ele também fica guardado nesta pasta.'),
+      el('span',{class:'small muted'}, M.pe || 'Ele também fica guardado nesta pasta.'),
       el('span',{class:'esp'}),
       el('button',{type:'button', class:'btn', disabled: M.ocupado ? true : null, onclick:driveFecharModal}, 'Cancelar'))));
 }
 document.addEventListener('keydown', e=>{ if (e.key==='Escape' && DRV.modal && !DRV.modal.ocupado) driveFecharModal(); });
 window.addEventListener('hashchange', ()=>{ if (DRV.modal) driveFecharModal(); });
 
-/* "+" do fornecedor com o Drive ligado: pasta "2 Orçamentos dos fornecedores" da obra + computador */
+/* "+" do fornecedor com o Drive ligado: a pasta da cotação (02 Cotações/P15-COT-025 - … ou, no prévio, 03 Prévios/…),
+   só os orçamentos, + computador. Função antiga: a pasta antiga "2 Orçamentos dos fornecedores". */
 function driveEscolherOrcamento(id, forn){
   const d = S.docs.get(id) || {};
   const nome = forn.nome || forn.nomeInformado;
+  const p2 = driveP2();
   driveEscolher({titulo:'Orçamento de '+(nome ? curto(nome) : 'fornecedor'), sub:`Cotação ${driveNumCot(d)} · escolha o PDF ou a foto do orçamento.`,
-    obra:obraDoc(d), pasta:'orcamentos', aceita:ehPdfOuImagem, accept:ACEITA_ORC, usado:a=>usoDoArquivo(a, false),
+    obra:obraDoc(d), pasta: p2 ? 'cotacao' : 'orcamentos', extra: p2 ? {dados:cotDrive(d, id), tipo:'orcamento'} : null, aceita:ehPdfOuImagem, accept:ACEITA_ORC, usado:a=>usoDoArquivo(a, false),
     aoDrive: arq=>driveOrcamentoDoDrive(id, forn, arq),
     aoComputador: fs=>carregarNaColuna(id, forn, fs)});
 }
@@ -288,7 +304,7 @@ async function driveOrcamentoDoDrive(id, forn, arq){
   if (ja){ toast('Este arquivo já está neste fornecedor. Lendo de novo.'); driveFecharModal(); await lerAnexo(id, forn, ja); return; }
   let a = anxDoDrive(arq, {nomeOriginal:arq.nome});
   try {
-    const r = await driveJson('renomear', {json:{id:arq.id, tipo:'orcamento', dados:dadosDrive(d, {tipo:'orcamento', fid:forn.id}, arq.nome)}});
+    const r = await driveJson('renomear', {json:Object.assign({id:arq.id, tipo:'orcamento', dados:dadosDrive(d, {tipo:'orcamento', fid:forn.id}, arq.nome, id)}, driveP2() ? {obra:obraDoc(d)||''} : {})});
     a = anxDoDrive(r, {nomeOriginal:arq.nome});
   } catch(e){ console.warn('Drive: não renomeou', e); }
   d = S.docs.get(id) || d;
@@ -308,7 +324,7 @@ function driveEscolherMapaRev(id){
 /* PDF da revisão do mapa no Drive; null = sem Drive ou falhou (quem chamou guarda no Supabase) */
 async function driveGuardarMapaRev(id, d, R, n){
   if (!(await driveLigadoAgora())) return null;
-  const dados = {numero:d.numero, material:d.assunto||'', rev:n, nomeOriginal:R.arquivo};
+  const dados = Object.assign(cotDrive(d, id), {rev:n, nomeOriginal:R.arquivo});
   const arq = R.origem && R.origem.drive;
   try {
     if (arq){
@@ -356,11 +372,11 @@ function driveTrocaNoDoc(d, novos){
 }
 /* "Copiar arquivos antigos para o Drive" (só dev). Pode rodar de novo: pula o que já tem driveId, e a função
    não duplica no Drive o que já copiou (marca cada cópia com o caminho antigo). */
-async function driveCopiarAntigos(){
+async function driveCopiarAntigos(calado){   // calado = parte do "Reorganizar" (sem aviso no fim)
   if (!ehDev() || (DRV.mig && DRV.mig.rodando)) return;
-  if (!(await driveLigadoAgora())){ toast('O Drive está desligado. Nada foi copiado.'); return; }
+  if (!(await driveLigadoAgora())){ if (!calado) toast('O Drive está desligado. Nada foi copiado.'); return; }
   const lista = driveAntigos();
-  if (!lista.length){ toast('Não há arquivo antigo para copiar.'); return; }
+  if (!lista.length){ if (!calado) toast('Não há arquivo antigo para copiar.'); return; }
   DRV.mig = {rodando:true, feitos:0, total:lista.length, copiados:0, erros:[]}; agendar();
   const porDoc = new Map();
   for (const x of lista){ if (!porDoc.has(x.id)) porDoc.set(x.id, []); porDoc.get(x.id).push(x); }
@@ -373,7 +389,7 @@ async function driveCopiarAntigos(){
         if (error || !blob) throw new Error((error && error.message) || 'não veio do Supabase');
         const nome = x.a.nome || x.a.caminho.split('/').pop();
         const tipo = blob.type && blob.type!=='application/octet-stream' ? blob.type : /\.pdf$/i.test(nome) ? 'application/pdf' : /\.png$/i.test(nome) ? 'image/png' : /\.jpe?g$/i.test(nome) ? 'image/jpeg' : (blob.type || 'application/octet-stream');
-        const dados = Object.assign(dadosDrive(d, x.info, nome), {origem:x.a.caminho});
+        const dados = Object.assign(dadosDrive(d, x.info, nome, id), {origem:x.a.caminho});
         const r = await driveJson('enviar', {q:{obra:obraDoc(d)||'', tipo:x.info.tipo, dados}, corpo:blob, tipo, tempo:180000});
         novos.set(x.a.caminho, {driveId:r.id, nome:r.nome, link:r.link, mime:r.mime||tipo, nomeOriginal:nome});
       } catch(e){ DRV.mig.erros.push(`cot. ${driveNumCot(d)}: ${x.a.nome||x.a.caminho} (${e.message})`); }
@@ -385,7 +401,107 @@ async function driveCopiarAntigos(){
     }
   }
   DRV.mig.rodando = false; agendar();
-  toast(`Cópia para o Drive: ${DRV.mig.copiados} de ${DRV.mig.total} arquivos.` + (DRV.mig.erros.length ? ` ${DRV.mig.erros.length} não foram (veja a lista).` : ''));
+  if (!calado) toast(`Cópia para o Drive: ${DRV.mig.copiados} de ${DRV.mig.total} arquivos.` + (DRV.mig.erros.length ? ` ${DRV.mig.erros.length} não foram (veja a lista).` : ''));
+}
+/* ---------- "Reorganizar o Drive no padrão novo" (só dev) ----------
+   1) copia os antigos do Supabase (já no lugar novo); 2) cada arquivo do Drive que as cotações conhecem vai para o
+   lugar e o nome padrão (a função "arrumar"; o id do Drive não muda, então o link guardado continua valendo, e o
+   nome guardado na cotação é trocado); 3) cada obra: pasta "P15 - Nome", pastas 00/01/02/03, mapas soltos de
+   "1 Mapas de cotação" para "01 Mapas de cotação" e as pastas antigas VAZIAS para a lixeira. Nada é apagado.
+   Pode rodar de novo: o que já está certo não muda. */
+const revDoNome = n => { const m = /\brev\s*(\d+)\b/i.exec(String(n||'')); return m ? Number(m[1]) : null; };
+const dataDoNome = n => { const m = /(\d{2})-(\d{2})-(\d{4})/.exec(String(n||'')); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; };
+function driveConhecidos(){
+  const out = [];
+  const doDrive = a => a && a.driveId;
+  for (const [id, d] of S.docs){
+    const obra = obraDoc(d) || '';
+    const add = (a, info) => { if (doDrive(a)) out.push({id, obra, a, info}); };
+    add(d.mapaPdf, {tipo:'mapa', rev:0, data:d.data || d.criadoEm || ''});
+    revisoesMapa(d).forEach(r=>add(r.pdf, {tipo:'mapa', rev:Number(r.n)||0, data:r.em || ''}));
+    for (const [fid, l] of Object.entries(d.anexos||{})) if (Array.isArray(l)) l.forEach((a,i)=>{
+      const f = (d.fornecedores||{})[fid] || {};
+      const rev = revDoNome(a && a.nome) ?? revDoNome(a && a.nomeOriginal) ?? i;
+      const r = (Array.isArray(f.revisoes) ? f.revisoes : []).find(x=>x && Number(x.n)===rev);
+      add(a, {tipo:'orcamento', fid, rev, data: r && r.em ? r.em : ''});
+    });
+    for (const [fid, f] of Object.entries(d.fornecedores||{})) if (f && Array.isArray(f.ocAnexos)) f.ocAnexos.forEach(a=>add(a, {tipo:'oc', fid}));
+    if (Array.isArray(d.notas)) d.notas.forEach(a=>add(a, {tipo:'nota', data: (a && a.em) || dataDoNome(a && a.nome) || ''}));
+  }
+  return out;
+}
+/* patch que troca o nome (e o link) guardados na cotação dos arquivos do Drive que mudaram de nome */
+function driveTrocaNomes(d, novos){
+  const muda = a => a && a.driveId && novos.has(a.driveId) && (novos.get(a.driveId).nome!==a.nome);
+  const troca = a => muda(a) ? Object.assign({}, a, novos.get(a.driveId)) : a;
+  const mexe = l => Array.isArray(l) && l.some(muda);
+  const patch = {};
+  for (const [fid, l] of Object.entries(d.anexos||{})) if (mexe(l)) (patch.anexos = patch.anexos || {})[fid] = l.map(troca);
+  for (const [fid, f] of Object.entries(d.fornecedores||{})) if (f && mexe(f.ocAnexos)) (patch.fornecedores = patch.fornecedores || {})[fid] = {ocAnexos: f.ocAnexos.map(troca)};
+  if (mexe(d.notas)) patch.notas = d.notas.map(troca);
+  if (Array.isArray(d.mapaRevisoes) && d.mapaRevisoes.some(r=>r && muda(r.pdf))) patch.mapaRevisoes = d.mapaRevisoes.map(r=>r && r.pdf ? Object.assign({}, r, {pdf:troca(r.pdf)}) : r);
+  if (muda(d.mapaPdf)) patch.mapaPdf = troca(d.mapaPdf);
+  return patch;
+}
+async function driveReorganizar(){
+  if (!ehDev() || (DRV.reorg && DRV.reorg.rodando) || (DRV.mig && DRV.mig.rodando)) return;
+  if (!(await driveLigadoAgora())){ toast('O Drive está desligado. Nada foi mudado.'); return; }
+  if (!driveP2()){ toast('A função "drive" do Supabase ainda é a antiga: publique a nova antes de reorganizar.'); return; }
+  const ok = await perguntar({titulo:'Reorganizar o Drive no padrão novo?', texto:'Os arquivos das cotações vão para as pastas novas (P15 - Obra / 01 Mapas · 02 Cotações · 03 Prévios), com o nome novo. '
+    + 'Nenhum arquivo é apagado; só as pastas antigas que ficarem vazias vão para a lixeira do Drive. Pode demorar alguns minutos.', sim:'Reorganizar'});
+  if (!ok) return;
+  const R = DRV.reorg = {rodando:true, fase:'Copiando os arquivos antigos…', feitos:0, total:0, movidos:0, renomeados:0, iguais:0, naoAchados:[], erros:[], obras:[]}; agendar();
+  try {
+    if (driveAntigos().length) await driveCopiarAntigos(true);
+    const lista = driveConhecidos();
+    const vistos = new Set(), porDrive = new Map();
+    R.fase = 'Arrumando os arquivos:'; R.total = lista.length; agendar();
+    for (const x of lista){
+      R.feitos++;
+      if (vistos.has(x.a.driveId)){ agendar(); continue; }   // o mesmo arquivo em duas cotações: vale a primeira
+      vistos.add(x.a.driveId);
+      const d = S.docs.get(x.id) || {};
+      try {
+        const r = await driveJson('arrumar', {json:{id:x.a.driveId, obra:x.obra, tipo:x.info.tipo, dados:dadosDrive(d, x.info, x.a.nomeOriginal || x.a.nome || '', x.id)}, tempo:90000});
+        porDrive.set(x.a.driveId, {nome:r.nome, link:r.link});
+        if (r.movido) R.movidos++;
+        if (r.renomeado) R.renomeados++;
+        if (!r.movido && !r.renomeado) R.iguais++;
+      } catch(e){
+        if (e.status===404) R.naoAchados.push(`cot. ${driveNumCot(d)}: ${x.a.nome||'arquivo'}`);
+        else R.erros.push(`cot. ${driveNumCot(d)}: ${x.a.nome||'arquivo'} (${e.message})`);
+      }
+      agendar();
+    }
+    R.fase = 'Gravando os nomes novos nas cotações…'; agendar();
+    for (const [id, d] of S.docs){
+      const patch = driveTrocaNomes(d, porDrive);
+      if (Object.keys(patch).length) await salvar(id, patch, 'Reorganizou os arquivos no Google Drive (nomes novos)');
+    }
+    const obras = new Set(todasObras().map(o=>o.obra_id));
+    for (const d of S.docs.values()) obras.add(obraDoc(d) || '');
+    R.fase = 'Arrumando as pastas das obras:'; R.feitos = 0; R.total = obras.size; agendar();
+    for (const o of obras){
+      try { const r = await driveJson('reorganizar', {json:{obra:o}, tempo:90000}); if (r && r.achou) R.obras.push(r); }
+      catch(e){ R.erros.push(`obra ${o ? nomeObra(o) : 'sem obra'}: ${e.message}`); }
+      R.feitos++; agendar();
+    }
+  } catch(e){ R.erros.push(e.message || String(e)); }
+  R.rodando = false; DRV.listas.clear(); agendar();
+  toast(`Drive reorganizado: ${R.movidos} ${R.movidos===1?'arquivo mudou':'arquivos mudaram'} de pasta, ${R.renomeados} de nome.` + (R.erros.length ? ` ${R.erros.length} com erro (veja a lista).` : ''));
+}
+function driveRelatorioReorg(){
+  const R = DRV.reorg; if (!R) return null;
+  if (R.rodando) return el('p',{class:'small', role:'status', style:'margin:0'}, el('span',{class:'gira', 'aria-hidden':'true'}), ' ', R.fase, R.total ? ` ${R.feitos} de ${R.total}` : '');
+  const lixo = R.obras.flatMap(o=>o.lixeira.map(n=>`${o.pasta} / ${n}`)), fic = R.obras.flatMap(o=>o.mantidas.map(m=>`${o.pasta} / ${m.nome}: ${m.itens} ${m.itens>1?'itens':'item'} que o sistema não conhece (${m.exemplos.join(', ')})`));
+  const li = t => el('li',{}, t);
+  return el('div',{class:'small', style:'margin:0'},
+    el('div',{}, `Última reorganização: ${R.movidos} ${R.movidos===1?'arquivo mudou':'arquivos mudaram'} de pasta, ${R.renomeados} de nome, ${R.iguais} já estavam certos. `
+      + `${R.obras.filter(o=>o.renomeada).length} pastas de obra renomeadas, ${R.obras.reduce((n,o)=>n+o.mapasMovidos,0)} mapas soltos levados para "01 Mapas de cotação".`),
+    lixo.length ? [el('div',{}, 'Pastas antigas vazias na lixeira do Drive:'), el('ul',{class:'notas small'}, lixo.map(li))] : null,
+    fic.length ? [el('div',{}, 'Pastas antigas que ficaram (não estão vazias; veja no Drive):'), el('ul',{class:'notas small'}, fic.map(li))] : null,
+    R.naoAchados.length ? [el('div',{}, 'Arquivos que não estão mais no Drive:'), el('ul',{class:'notas small'}, R.naoAchados.slice(0,20).map(li))] : null,
+    R.erros.length ? [el('div',{class:'aviso-txt'}, 'Erros:'), el('ul',{class:'notas small'}, R.erros.slice(0,20).map(li))] : null);
 }
 function driveBlocoDev(){
   if (!ehDev()) return null;
@@ -403,8 +519,88 @@ function driveBlocoDev(){
     el('button',{type:'button', class:'btn', disabled: !(E && E.ligado) || !pend || (G && G.rodando) ? true : null, onclick:driveCopiarAntigos,
       title:'Copia os PDFs e fotos que estão só no Supabase para as pastas das obras no Drive e troca o link na cotação. Pode rodar de novo.'},
       G && G.rodando ? `Copiando ${G.feitos} de ${G.total}…` : `Copiar arquivos antigos para o Drive (${pend})`),
+    el('button',{type:'button', class:'btn', disabled: !(E && E.ligado) || (G && G.rodando) || (DRV.reorg && DRV.reorg.rodando) ? true : null, onclick:driveReorganizar,
+      title:'Leva os arquivos das cotações para as pastas novas (P15 - Obra / 01 Mapas · 02 Cotações · 03 Prévios) com o nome novo, e copia os antigos. Nada é apagado. Pode rodar de novo.'},
+      DRV.reorg && DRV.reorg.rodando ? 'Reorganizando…' : 'Reorganizar o Drive no padrão novo'),
     el('span',{class:'small muted'}, pend ? `${pend} ${pend>1?'arquivos estão':'arquivo está'} só no Supabase.` : 'Todos os arquivos já estão no Drive.')));
+  if (DRV.reorg) b.append(driveRelatorioReorg());
   if (G && !G.rodando) b.append(el('p',{class:'small', style:'margin:0'}, `Última cópia: ${G.copiados} de ${G.total} copiados.`,
     G.erros.length ? el('ul',{class:'notas small'}, G.erros.slice(0,20).map(t=>el('li',{}, t))) : null));
   return b;
+}
+
+/* ---------- planilhas no Drive: orçamento da obra (.xlsm) e histórico do UAU (.xlsx) ----------
+   Os DADOS continuam no Supabase (orcamentos/orcamento_itens, compras_uau); no Drive fica o arquivo de origem:
+   "P15 - Obra/00 Orçamento da obra/P15 - ORCAMENTO - rev2 - 2026-12-10.xlsm" e "00 Base/Histórico UAU/HISTORICO UAU - 2026-12-10.xlsx".
+   O navegador lê a planilha (SheetJS) do mesmo jeito que a do computador. Sem Drive (ou função antiga): nada muda. */
+const ehPlanilha = a => /\.(xlsm|xlsx|xls|csv)$/i.test(a.nome||'');
+const drivePlanOk = () => driveLigado() && driveP2() && podeMexer();
+/* botão "Escolher do Drive" ao lado de "Importar planilha de orçamento" */
+function driveBotaoOrc(){
+  if (!drivePlanOk()) return null;
+  return el('button',{type:'button', class:'btn', title:'Lista as planilhas da pasta "00 Orçamento da obra" no Google Drive', onclick:driveEscolherOrc}, 'Escolher do Drive');
+}
+function driveEscolherOrc(){
+  const obras = todasObras();
+  if (!obras.length){ toast('Cadastre a obra primeiro (tela "Equipe e obras").'); return; }
+  if (!obras.some(o=>o.obra_id===DRV.obraOrc)) DRV.obraOrc = obras[0].obra_id;
+  driveEscolher({titulo:'Planilha de orçamento da obra', sub:'Escolha a obra e a planilha (.xlsm). O mais novo fica em cima; a importada agora fica marcada.',
+    obra:DRV.obraOrc, pasta:'orcobra', aceita:ehPlanilha, accept:'.xlsm,.xlsx,.xls',
+    pe:'A do computador também fica guardada na pasta da obra quando você importar.',
+    topo:()=>{ const M = DRV.modal;
+      const s = el('select',{class:'cell-in', 'aria-label':'Obra', disabled: M.ocupado ? true : null, onchange:e=>{ M.obra = DRV.obraOrc = e.target.value; driveListar(M.obra, 'orcobra'); driveDesenharModal(); }});
+      for (const o of todasObras()){ const op = el('option',{value:o.obra_id}, o.nome + (o.ativa===false ? ' (desativada)' : '')); if (o.obra_id===M.obra) op.selected = true; s.append(op); }
+      return el('label',{class:'small barra'}, 'Obra ', s); },
+    usado:a=>{ const o = listaOrcs().find(x=>x.drive_id===a.id) || listaOrcs().find(x=>x.obra_id===DRV.obraOrc && !x.drive_id && x.arquivo===a.nome);
+      return o ? 'importada agora' + (o.obra_id!==DRV.obraOrc ? ' em '+o.nome : '') : null; },
+    aoDrive: async arq=>{ const b = await baixarArquivo({driveId:arq.id, mime:arq.mime}); driveFecharModal(); await lerPlanilhaOrc(new File([b], arq.nome, {type:arq.mime||''}), {driveId:arq.id}); },
+    aoComputador: fs=>lerPlanilhaOrc(fs[0])});
+}
+/* depois de importar do computador: guarda a planilha na pasta da obra (rev = anterior + 1) e anota o drive_id */
+async function driveGuardarOrc(obraId, pend){
+  if (!pend || !pend.file || (pend.origem && pend.origem.driveId) || !(await driveLigadoAgora()) || !driveP2()) return;
+  try {
+    const f = pend.file;
+    const r = await driveJson('enviar', {q:{obra:obraId, tipo:'orcobra', dados:{nomeOriginal:f.name}}, corpo:f, tipo:f.type||'application/octet-stream', tempo:300000});
+    const {error} = await sb.from('orcamentos').update({drive_id:r.id}).eq('obra_id', obraId);
+    if (error) console.warn('Drive: drive_id do orçamento não gravado', error);
+    DRV.listas.clear();
+    toast(`A planilha também foi guardada no Drive: ${r.nome}.`);
+  } catch(e){ console.warn('Drive: planilha do orçamento', e); toast('A planilha não foi guardada no Drive ('+e.message+'). O orçamento foi importado assim mesmo.'); }
+}
+/* botão "Escolher do Drive" ao lado de "Importar arquivo do UAU" */
+function driveBotaoHist(){
+  if (!drivePlanOk()) return null;
+  return el('button',{type:'button', class:'btn', title:'Lista os arquivos da pasta "00 Base/Histórico UAU" no Google Drive', onclick:()=>driveEscolher({
+    titulo:'Histórico de compras do UAU', sub:'Escolha o arquivo "Feedback de compras" (.xlsx). O mais novo fica em cima; o importado agora fica marcado.',
+    obra:'', pasta:'historico', aceita:ehPlanilha, accept:'.xlsx,.xls,.csv',
+    pe:'O do computador também fica guardado nesta pasta quando você importar.',
+    usado:a=>{ const i = S.histInfo; return i && !i.erro && (i.drive_id===a.id || (!i.drive_id && i.arquivo===a.nome)) ? 'importado agora' : null; },
+    aoDrive: async arq=>{ const b = await baixarArquivo({driveId:arq.id, mime:arq.mime}); driveFecharModal(); await importarHist(new File([b], arq.nome, {type:arq.mime||''}), {driveId:arq.id}); },
+    aoComputador: fs=>importarHist(fs[0])})}, 'Escolher do Drive');
+}
+/* depois de importar do computador: guarda o arquivo em "00 Base/Histórico UAU" e anota o drive_id no lote */
+async function driveGuardarHist(file, lote){
+  if (!file || !lote || !(await driveLigadoAgora()) || !driveP2()) return;
+  try {
+    const r = await driveJson('enviar', {q:{obra:'', tipo:'historico', dados:{nomeOriginal:file.name}}, corpo:file, tipo:file.type||'application/octet-stream', tempo:300000});
+    const {error} = await sb.from('uau_importacoes').update({drive_id:r.id}).eq('lote', lote);
+    if (error) console.warn('Drive: drive_id do histórico não gravado', error);
+    DRV.listas.clear();
+    if (S.histInfo && S.histInfo.lote===lote) S.histInfo.drive_id = r.id;
+  } catch(e){ console.warn('Drive: histórico do UAU', e); toast('O arquivo não foi guardado no Drive ('+e.message+'). O histórico foi importado assim mesmo.'); }
+}
+
+/* ---------- código da obra (P15) na tela "Equipe e obras": nome da pasta da obra e começo dos nomes dos arquivos ---------- */
+function driveCampoCodigo(o){
+  if (!Array.isArray(S.obras) || (S.obras.length && !('codigo' in S.obras[0])))
+    return el('span',{class:'muted small', title:'Falta rodar o arquivo supabase/drive-pastas.sql no Supabase.'}, '—');
+  return campoTxt(o.codigo||'', v=>{
+    const c = String(v||'').trim().toUpperCase();
+    if (c && !/^P\d{2,3}$/.test(c)){ toast('Código inválido: use P e 2 ou 3 números (ex.: P15).'); render(); return; }
+    if (c===(o.codigo||'')) return;
+    rpcDev('obra_salvar', {p_obra_id:o.obra_id, p_nome:o.nome, p_ativa:o.ativa!==false, p_codigo:c},
+      c ? `${o.nome}: código ${c}. A pasta nova no Drive fica "${c} - ${o.nome}". Para renomear as que já existem, clique em "Reorganizar o Drive no padrão novo".`
+        : `${o.nome}: ficou sem código.`);
+  }, {k:'ob-c-'+o.obra_id, ph:'P15'});
 }

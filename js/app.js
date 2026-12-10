@@ -384,7 +384,8 @@ const listaOrcs = () => Array.isArray(S.orcs) ? S.orcs : [];
    Sem a tabela (obras.sql ainda não rodou), vale a lista dos orçamentos, como antes. ---------- */
 async function lerObras(){
   try {
-    const {data, error} = await sb.from('obras').select('obra_id, nome, ativa').order('nome');
+    let {data, error} = await sb.from('obras').select('obra_id, nome, ativa, codigo').order('nome');   // codigo (P15): drive-pastas.sql
+    if (error && /codigo/i.test(error.message||'')) ({data, error} = await sb.from('obras').select('obra_id, nome, ativa').order('nome'));
     if (error) throw error;
     S.obras = data || [];
   } catch(e){ S.obras = {erro: /obras|schema cache|does not exist|PGRST205|42P01/i.test((e && (e.message||e.code))||'') ? 'falta-tabela' : ((e && e.message)||String(e))}; }
@@ -798,7 +799,7 @@ function painelHist(){
     p.append(el('div',{class:'progresso'}, el('div',{class:'barra-prog'}, el('i',{style:`width:${pc}%`})), el('span',{class:'small'}, S.imp.fase + (S.imp.total?` ${fmtQ(S.imp.feitos)} de ${fmtQ(S.imp.total)}`:''))));
   } else {
     const inp = el('input',{type:'file', accept:'.xlsx,.xls,.csv', hidden:true, onchange:e=>{ const f=e.target.files[0]; e.target.value=''; if(f) importarHist(f); }});
-    p.append(el('div',{}, inp, el('button',{class:'btn pri', onclick:()=>inp.click()}, i ? 'Importar arquivo novo do UAU' : 'Importar arquivo do UAU')));
+    p.append(el('div',{}, inp, el('button',{class:'btn pri', onclick:()=>inp.click()}, i ? 'Importar arquivo novo do UAU' : 'Importar arquivo do UAU'), ' ', driveBotaoHist()));   // Drive: js/drive.js
   }
   return p;
 }
@@ -816,7 +817,7 @@ function dataXls(v){
 }
 const numXls = v => typeof v==='number' ? v : (()=>{ const n=parseNum(v); return n==null||Number.isNaN(n) ? null : n; })();
 const txtXls = v => v==null || v==='' ? null : String(v).trim();
-async function importarHist(file){
+async function importarHist(file, origem){   // origem.driveId = veio do Google Drive (js/drive.js)
   const passo = (fase, feitos=0, total=0) => { S.imp={fase, feitos, total}; agendar(); };
   let lote = null;
   try {
@@ -841,7 +842,10 @@ async function importarHist(file){
         empresa:txtXls(g('empresa')), data:dataXls(g('data')), ordem:txtXls(g('ordem')), cotacao:txtXls(g('cotacao')), usuario:txtXls(g('usuario')), marca:txtXls(g('marca'))});
     }
     if (!regs.length) throw new Error('Nenhuma compra com código IC no arquivo.');
-    { const {error} = await sb.from('uau_importacoes').insert({lote, por_nome:quem().porNome, arquivo:file.name}); if (error) throw error; }
+    { const reg = {lote, por_nome:quem().porNome, arquivo:file.name};
+      let {error} = await sb.from('uau_importacoes').insert(origem && origem.driveId ? Object.assign({drive_id:origem.driveId}, reg) : reg);
+      if (error && origem && /drive_id/i.test(error.message||'')) ({error} = await sb.from('uau_importacoes').insert(reg));   // sem drive-pastas.sql
+      if (error) throw error; }
     const T = 1000;
     for (let i=0; i<regs.length; i+=T){
       passo('Enviando compras:', i, regs.length);
@@ -851,10 +855,11 @@ async function importarHist(file){
     passo('Finalizando…', regs.length, regs.length);
     const {data:n, error} = await sb.rpc('uau_concluir_importacao', {p_lote: lote});
     if (error) throw error;
-    lote = null;
+    const loteOk = lote; lote = null;
     S.hist = new Map(); S.imp = null;
     toast(`Histórico importado: ${fmtQ(n)} compras.`);
     await lerInfoHist();
+    if (!origem) await driveGuardarHist(file, loteOk);   // do computador: guarda também no Drive (00 Base/Histórico UAU)
   } catch(e){
     S.imp = null; agendar();
     toast(e && e.code ? msgErro(e) : 'Importação não concluída: '+((e && e.message)||e));
@@ -894,11 +899,11 @@ function painelOrc(){
         existe(pend.nome) ? el('span',{class:'small muted'}, `vai substituir o orçamento atual de ${existe(pend.nome).nome}`) : null)));
   } else if (Array.isArray(orcs)){
     const inp = el('input',{type:'file', accept:'.xlsm,.xlsx,.xls', hidden:true, onchange:e=>{ const f=e.target.files[0]; e.target.value=''; if(f) lerPlanilhaOrc(f); }});
-    p.append(el('div',{}, inp, el('button',{class:'btn pri', onclick:()=>inp.click()}, 'Importar planilha de orçamento')));
+    p.append(el('div',{}, inp, el('button',{class:'btn pri', onclick:()=>inp.click()}, 'Importar planilha de orçamento'), ' ', driveBotaoOrc()));   // Drive: js/drive.js
   }
   return p;
 }
-async function lerPlanilhaOrc(file){
+async function lerPlanilhaOrc(file, origem){   // origem.driveId = veio do Google Drive (js/drive.js)
   try {
     toast('Lendo a planilha…');
     if (!window.XLSX) await carregarScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
@@ -924,7 +929,7 @@ async function lerPlanilhaOrc(file){
     if (!itens.length) throw new Error('Não achei itens na aba Insumos (códigos M.xx a partir da linha 24).');
     let nome = (nomePlan||file.name).replace(/^\s*residencial\s+/i,'').replace(/\s*-\s*R\d+\s*$/i,'').trim();
     if (nome === nome.toUpperCase() && nome.length > 3) nome = nome.charAt(0) + nome.slice(1).toLowerCase();   // DUALITE -> Dualite
-    S.orcPend = {arquivo:file.name, nome_planilha:nomePlan, data, itens, total, mo, nome};
+    S.orcPend = {arquivo:file.name, nome_planilha:nomePlan, data, itens, total, mo, nome, file, origem:origem||null};
     render();
   } catch(e){ toast('Não foi possível ler a planilha: '+((e && e.message)||e)); }
 }
@@ -932,11 +937,13 @@ async function confirmarOrc(nome){
   nome = String(nome||'').trim(); if (!nome){ toast('Dê um nome para a obra.'); return; }
   const pend = S.orcPend; if (!pend) return;
   S.orcImp = true; render();
-  const {data:n, error} = await sb.rpc('orcamento_importar', {p_obra:{obra_id:slugObra(nome), nome, nome_planilha:pend.nome_planilha, arquivo:pend.arquivo, data:pend.data, por_nome:quem().porNome}, p_itens:pend.itens});
+  const {data:n, error} = await sb.rpc('orcamento_importar', {p_obra:{obra_id:slugObra(nome), nome, nome_planilha:pend.nome_planilha, arquivo:pend.arquivo, data:pend.data, por_nome:quem().porNome,
+    drive_id:(pend.origem && pend.origem.driveId) || null}, p_itens:pend.itens});
   S.orcImp = false;
   if (error){ toast(faltaTabela(error) ? 'Falta rodar o arquivo supabase/orcamento.sql no Supabase.' : 'Importação não concluída: '+error.message); render(); return; }
   S.orcPend = null; S.orcItens.delete(slugObra(nome)); lerObras();   // o import cria ou atualiza a obra
   toast(`Orçamento de ${nome} importado: ${fmtQ(n)} itens de material.`);
+  await driveGuardarOrc(slugObra(nome), pend);   // do computador: guarda também no Drive (00 Orçamento da obra)
   await lerOrcamentos();
 }
 
@@ -1402,9 +1409,10 @@ function painelEquipe(){
   else if (!Array.isArray(S.obras)) bo.append(el('p',{class:'muted small'}, 'Carregando…'));
   else {
     bo.append(el('div',{class:'rolagem'}, el('table',{class:'lista adm'},
-      el('thead',{}, el('tr',{}, ['Obra','Código','Orçamento','Situação',''].map(t=>el('th',{}, t)))),
+      el('thead',{}, el('tr',{}, ['Obra','Código','Pasta no Drive','Orçamento','Situação',''].map(t=>el('th',{}, t)))),
       el('tbody',{}, todasObras().map(o=>el('tr',{class:o.ativa===false?'desativada':''},
         el('td',{}, el('b',{}, o.nome)), el('td',{class:'muted small'}, o.obra_id),
+        el('td',{}, driveCampoCodigo(o)),   // P15 (js/drive.js)
         el('td',{class:'small'}, listaOrcs().some(x=>x.obra_id===o.obra_id) ? 'importado' : el('span',{class:'muted'}, 'sem orçamento')),
         el('td',{}, o.ativa===false ? el('span',{class:'chip st-pedido'}, 'Desativada') : el('span',{class:'chip st-aprovada'}, 'Ativa')),
         el('td',{style:'text-align:right'}, el('button',{class:'btn mini', onclick:()=>rpcDev('obra_salvar', {p_obra_id:o.obra_id, p_nome:o.nome, p_ativa:o.ativa===false},

@@ -17,7 +17,7 @@ Mapa de cotação digital da ZR3 Empreendimentos. Substitui o mapa impresso do U
 |---|---|
 | Página (HTML/CSS/JS, sem build) | este repositório, publicado no GitHub Pages |
 | Cotações | tabela `cotacoes` no Supabase (Postgres), um JSON por cotação |
-| PDFs e fotos (mapa, orçamentos, OC, notas) | Google Drive, pasta "Drive de compras", pela função `drive` do Supabase (veja "Arquivos no Google Drive"). Enquanto o Drive não estiver ligado, e para os arquivos antigos: pasta privada `anexos` no Supabase Storage |
+| PDFs e fotos (mapa, orçamentos, OC, notas) e as planilhas de origem (orçamento da obra, histórico do UAU) | Google Drive, pasta "ZR3 - COTAÇÃO", pela função `drive` do Supabase (veja "Arquivos no Google Drive"). Enquanto o Drive não estiver ligado, e para os arquivos antigos: pasta privada `anexos` no Supabase Storage |
 | Login | Supabase Auth (e-mail e senha, só para usuários criados pelo setor de Projetos) |
 
 Arquivos:
@@ -32,6 +32,7 @@ Arquivos:
 - `supabase/equipe.sql`: quem é quem (papéis), quem lê, cria e apaga cotação, e as funções que gravam (`cotacao_patch`) e mudam a etapa (`cotacao_etapa`), conferindo o papel de quem grava; também as funções da tela "Equipe e obras" (só o desenvolvedor)
 - `supabase/previo.sql`: só para um banco que já tem o `equipe.sql` instalado: acrescenta o orçamento prévio (etapa 0). O `equipe.sql` novo já traz tudo isso
 - `supabase/obras.sql`: lista oficial das obras (`public.obras`). A obra pode existir sem orçamento; importar o orçamento de uma obra cria ou atualiza a obra
+- `supabase/drive-pastas.sql`: só para um banco que já está em uso: código da obra (P15) para as pastas do Drive e `drive_id` nas importações de planilha. O `obras.sql`, o `orcamento.sql` e o `historico.sql` novos já trazem tudo isso
 - `supabase/fornecedor.sql` + `fornecedor.html`: link secreto por fornecedor (vale 15 dias e só enquanto a cotação está "Em cotação"); o fornecedor, sem login, preenche preço, marca, frete, pagamento, prazo e validade, que caem direto na coluna dele. Ele só enxerga a própria coluna.
 - `supabase/historico.sql`: histórico de compras do UAU (importado pelo botão "Histórico do UAU", a partir do relatório "Feedback de compras" em .xlsx) e o resumo por IC usado no mapa: última compra, melhor 12 meses, melhor 3 anos
 - **PDFs**: "Criar pelo PDF do mapa do UAU" (em Nova cotação) monta a cotação com nº, data, obra, comprador e todos os itens do "Mapa de Cotação" impresso pelo UAU. O "+" no cabeçalho da coluna de cada fornecedor (ou soltar o arquivo em cima dele) anexa o PDF ou a foto do orçamento e já lê quantidade, preço e total de cada linha (PDF com texto direto; PDF escaneado ou foto pela leitura da imagem no próprio navegador, sem mandar o arquivo para fora), liga cada linha ao item da cotação pelo nome e pela quantidade e mostra tudo para conferir antes de gravar. O 📎 ao lado do "+" mostra os arquivos já recebidos daquele fornecedor (abrir, "Ler preços" de novo, tirar).
@@ -54,7 +55,7 @@ Arquivos:
    4. `supabase/orcamento.sql` (orçamento das obras)
    5. `supabase/config.sql` (link do Drive de compras)
    6. `supabase/equipe.sql` (papéis e etapas)
-   7. `supabase/obras.sql` (lista das obras)
+   7. `supabase/obras.sql` (lista das obras, com o código P15 de cada uma)
    8. os papéis de cada pessoa (veja "Equipe e papéis")
 
    **Atenção:** o `schema.sql` tira as regras antigas e quem põe as novas é o `equipe.sql`. Rodado sozinho, o site fica sem acesso às cotações. Num banco que já está em uso, rode `schema.sql`, `equipe.sql`, `obras.sql` e os papéis **juntos, de uma vez** (dá para colar os quatro na mesma consulta, entre `begin;` e `commit;`: se der erro, nada muda) e publique o site novo logo em seguida.
@@ -182,13 +183,32 @@ Para quando a obra pede preço com antecedência (por exemplo, 2 meses antes de 
 4. Publique o site. Se um aviso não chegar, veja Edge Functions → notificar → Logs.
 
 ## Arquivos no Google Drive
-- Todo arquivo que o site guarda vai para a pasta "Drive de compras" do Google Drive da empresa, numa pasta por obra (criadas sozinhas, sem duplicar):
-  - `<Obra>/1 Mapas de cotação`, `2 Orçamentos dos fornecedores`, `3 Ordens de compra`, `4 Notas e entregas`
-  - nomes padrão: `Cot 25 - <material> - Mapa rev 1.pdf`, `Cot 25 - <Fornecedor> - Orçamento rev 2.pdf`, `Cot 25 - OC <nº> - <Fornecedor>.pdf`, `Cot 25 - Nota <fornecedor> <data>.pdf`
-- O site também **lê** dessas pastas: na Nova cotação, depois de escolher a obra, aparece a lista dos mapas da pasta "1 Mapas de cotação" (o mais novo em cima; os já usados ficam marcados) e um clique cria a cotação. O "↻ Recarregar mapa" e o "+" do fornecedor abrem a pasta da obra do mesmo jeito. O arquivo do computador continua valendo e também fica guardado no Drive. O arquivo escolhido no Drive ganha o nome padrão (se ainda não tiver).
-- Ninguém entra com conta Google. Quem entra no Drive é a função `drive` do Supabase, como a conta Google dona da pasta. Ela confere o login e o papel de quem pediu, com as regras da tabela `equipe` (a obra só abre OC e notas, e só da obra dela).
+- Todo arquivo que o site guarda vai para a pasta "ZR3 - COTAÇÃO" do Google Drive da empresa (criadas sozinhas, sem duplicar; cada pasta leva uma marca, então pode ser renomeada à mão que continua sendo achada):
+  ```
+  ZR3 - COTAÇÃO/
+    00 Base/Histórico UAU/                     HISTORICO UAU - 2026-12-10.xlsx (uma por importação)
+    P15 - Studio G8/                           "<código> - <nome da obra>"
+      00 Orçamento da obra/                    P15 - ORCAMENTO - rev2 - 2026-12-10.xlsm
+      01 Mapas de cotação/                     todos os mapas; é aqui que Compras põe o PDF novo do UAU
+        P15-COT-025 - MAPA - rev0 - 2026-12-08.pdf
+      02 Cotações/
+        P15-COT-025 - Joelho, tubo e curva/    uma pasta por cotação
+          P15-COT-025 - ORC - <fornecedor> - rev1 - 2026-12-09.pdf
+          P15-COT-025 - OC-4410 - <fornecedor>.pdf
+          P15-COT-025 - NF - <fornecedor> - 2026-12-20.jpg
+      03 Prévios/
+        P15-PREV - 2026-12-10 - Porcelanato/   orçamento prévio sem nº do UAU
+  ```
+  - Nº da cotação com 3 dígitos (ou mais), datas aaaa-mm-dd, revisão com o mesmo número que o site mostra (rev0 = o original), fornecedor = o nome da coluna do mapa. Mesmo nome na pasta: "(2)", "(3)".
+  - O código (P15) é o do empreendimento e fica na tela "Equipe e obras" (coluna "Pasta no Drive"). Obra sem código: pasta só com o nome e arquivos "COT-025 - …".
+  - Quando o prévio ganha o nº do UAU, a pasta dele vai sozinha de "03 Prévios" para "02 Cotações", com o nome novo.
+- O site também **lê** dessas pastas: na Nova cotação, depois de escolher a obra, aparece a lista dos mapas de "01 Mapas de cotação" (o mais novo em cima; os já usados ficam marcados) e um clique cria a cotação. O "↻ Recarregar mapa" lê da mesma pasta e o "+" do fornecedor abre a pasta da cotação (só os orçamentos). O arquivo do computador continua valendo e também fica guardado no Drive. O arquivo escolhido no Drive ganha o nome padrão (se ainda não tiver).
+- Planilhas: em "Orçamentos das obras" e "Histórico do UAU", o botão "Escolher do Drive" lista a pasta (a importada agora fica marcada); o navegador lê a planilha do mesmo jeito que a do computador. A do computador também fica guardada no Drive. Os **dados** continuam no Supabase; o banco só anota de qual arquivo veio (`drive_id`). Só Compras, diretoria e dev veem essas pastas.
+- Ninguém entra com conta Google. Quem entra no Drive é a função `drive` do Supabase, como a conta Google dona da pasta. Ela confere o login e o papel de quem pediu, com as regras da tabela `equipe` (a obra só abre OC e NF, e só da obra dela).
 - Tirar um arquivo da cotação (×) não apaga do Drive: ele continua na pasta.
-- Enquanto a função não estiver publicada ou faltar algum segredo, o site funciona como antes (Supabase Storage). O desenvolvedor vê "Drive desligado" na lista e o motivo na tela "Equipe e obras", onde também fica o botão "Copiar arquivos antigos para o Drive" (pode rodar de novo: não duplica).
+- Enquanto a função não estiver publicada ou faltar algum segredo, o site funciona como antes (Supabase Storage). O desenvolvedor vê "Drive desligado" na lista e o motivo na tela "Equipe e obras", onde também ficam os botões "Copiar arquivos antigos para o Drive" e "Reorganizar o Drive no padrão novo".
+- **Reorganizar o Drive no padrão novo** (só dev; pode rodar de novo): copia os arquivos antigos do Supabase, leva cada arquivo que as cotações conhecem para o lugar e o nome novos (o link guardado na cotação continua valendo, porque o id do Drive não muda; o nome guardado é trocado), renomeia a pasta da obra para "P15 - Nome", leva os PDFs soltos de "1 Mapas de cotação" para "01 Mapas de cotação" e põe na lixeira do Drive só as pastas antigas que ficaram **vazias**. Nenhum arquivo é apagado; a pasta antiga com arquivo que o sistema não conhece fica, e a tela diz qual.
+- Para mudar para o padrão novo (uma vez): 1) rodar `supabase/drive-pastas.sql` no SQL Editor; 2) colar o `supabase/functions/drive/index.ts` novo na função `drive` do Supabase e clicar em Deploy ("Verify JWT" continua desligado); 3) publicar o site; 4) clicar em "Reorganizar o Drive no padrão novo".
 - Para ligar: guia passo a passo fora do repositório ("Cotacoes ZR3 - ligar o Google Drive.txt"). Em resumo: projeto no Google Cloud com a conta dona da pasta, Drive API ligada, tela de consentimento "Em produção", cliente OAuth "App para computador", refresh token pelo script auxiliar e, no Supabase (Edge Functions → Secrets), os segredos `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` e `DRIVE_RAIZ_ID`. Depois, publicar a função `drive` com "Verify JWT" desligado (a função confere o login sozinha). **Nunca** ponha esses valores no repositório.
 
 ## Custos
