@@ -888,7 +888,7 @@ function viewDetalhe(id){
       meta),
     acoes));
 
-  out.push(barraEtapas(d, M));
+  out.push(el('div',{class:'etapas-linha'}, barraEtapas(d, M), barraRecarregar(id, d, M)), ...painelRevMapa(id, d, M));   // revisão do mapa: botões à direita das etapas + conferência
   const av = avisoAcesso(); if (av) out.push(av);
   const dev = devolucaoAtiva(d);
   if (dev) out.push(el('div',{class:'aviso ruim-aviso'}, el('b',{}, (k==='cotando' ? 'Cotação devolvida' : 'OC devolvida')+' pela diretoria'),
@@ -998,8 +998,8 @@ function folhaMapa(id,d,M,edit){
         campoTxt(it.ultData||'', v=>salvar(id,{itens:{[it.id]:{ultData:v}}}), {k:'ud-'+it.id, type:'date', ph:'Data'}),
         campoTxt(it.ultFornecedor||'', v=>salvar(id,{itens:{[it.id]:{ultFornecedor:v}}}), {k:'uf-'+it.id, ph:'De quem'}))));
     } else {
-      tr.append(el('td',{}, it.insumo||''), el('td',{class:'desc'}, it.descricao||el('span',{class:'muted'},'sem descrição')),
-        el('td',{style:'text-align:center'}, it.unid||''), el('td',{class:'num'}, fmtQ(it.quant)));
+      tr.append(el('td',{}, it.insumo||''), el('td',{class:'desc'}, it.descricao||el('span',{class:'muted'},'sem descrição'), marcaRevItem(d, it)),
+        el('td',{style:'text-align:center'}, it.unid||''), el('td',{class:'num'}, fmtQ(it.quant), eraQuant(d, it)));
       tr.append(celulaRef(it, pi.ref));
       tr.append(...celulasZR3(id, d, it, pi));
     }
@@ -1055,7 +1055,7 @@ function folhaMapa(id,d,M,edit){
   if (edit) linhaPe('Código no UAU', f=> el('td',{colspan:'2', style:'text-align:center'}, campoTxt(f.codigo||'', v=>salvar(id,{fornecedores:{[f.id]:{codigo:v}}}), {k:'fc-'+f.id, ph:'Código'})));
 
   return el('section',{class:'folha', 'aria-label':'Mapa de cotação'},
-    el('div',{class:'topo'}, el('h3',{}, 'Mapa de cotação'),
+    el('div',{class:'topo'}, el('h3',{}, 'Mapa de cotação', seloRevMapa(id, d)),
       el('div',{class:'legenda'}, el('span',{}, el('i',{style:'background:var(--good-soft);border:1px solid var(--good)'}), 'menor preço do item'),
         el('span',{}, el('i',{style:'box-shadow:inset 3px 0 0 var(--good);border:1px solid var(--line)'}), 'comprar deste (✓)'),
         podeEscolher ? el('span',{}, 'Clique num preço para mudar a escolha') : null)),
@@ -1084,8 +1084,8 @@ function mapaCartoes(id,d,M,podeEscolher){
   itens.forEach((it,ix)=>{
     const pi = porItem[it.id], rf = pi.ref;
     const c = el('div',{class:'cartao'},
-      el('div',{class:'c-tit'}, el('span',{class:'c-n'}, ix+1), el('b',{}, it.descricao||'sem descrição')),
-      el('div',{class:'c-sub'}, [it.insumo, `${fmtQ(it.quant)} ${it.unid||''}`].filter(Boolean).join(' · ')),
+      el('div',{class:'c-tit'}, el('span',{class:'c-n'}, ix+1), el('b',{}, it.descricao||'sem descrição', marcaRevItem(d, it))),
+      el('div',{class:'c-sub'}, [it.insumo, `${fmtQ(it.quant)} ${it.unid||''}`].filter(Boolean).join(' · '), eraQuant(d, it)),
       rf && rf.preco!=null ? el('div',{class:'c-ref'}, `${REFS[refAtual()].rot}: `, el('b',{}, 'R$ '+fmtU(rf.preco)),
         ` · ${[fmtData(rf.data), rf.fornecedor?curto(rf.fornecedor):''].filter(Boolean).join(' · ')}`,
         rf.unidDif ? el('span',{class:'aviso-u'}, ` ⚠ no UAU é ${rf.unidHist}`) : !rf.unidDif && rf.suspeito ? el('span',{class:'aviso-u'}, ' ⚠ conferir') : null) : null,
@@ -2250,6 +2250,264 @@ async function tirarAnexo(id,f,a){
   const d = S.docs.get(id)||{}; const atual = Array.isArray((d.anexos||{})[f.id]) ? d.anexos[f.id] : [];
   salvar(id,{anexos:{[f.id]: atual.filter(x=>x.caminho!==a.caminho)}}, `Tirou o anexo ${a.nome}`);
 }
+
+/* ---------- Recarregar: revisão do mapa de cotação (PDF novo do UAU) e orçamento do fornecedor ---------- */
+
+/* Os botões de recarregar só aparecem com a cotação em montagem. */
+function aceitaRevisao(d){ return !!d && d.status==='cotando' && ehCompras(); }
+/* Docs antigos não têm mapaRev / mapaRevisoes: tudo lê com tolerância. */
+function revisoesMapa(d){ return Array.isArray(d && d.mapaRevisoes) ? d.mapaRevisoes.filter(r=>r && typeof r==='object') : []; }
+function ultRevMapa(d){ const rs = revisoesMapa(d); return rs.length ? rs[rs.length-1] : null; }
+function nRevMapa(d){ return Math.max(Number(d && d.mapaRev)||0, ...revisoesMapa(d).map(r=>Number(r.n)||0)); }
+const fmtDM = iso => { if (!iso) return ''; const t = new Date(iso); return isNaN(t) ? '' : t.toLocaleDateString('pt-BR',{day:'2-digit', month:'2-digit'}); };
+const txtLimpo = s => String(s==null?'':s).replace(/\s+/g,' ').trim();
+const CAB_REV = [['data','Data'],['comprador','Comprador(a)'],['obra','Obra'],['empresa','Empresa']];
+
+/* Grupo de botões à direita da barra de etapas. */
+function barraRecarregar(id, d, M){
+  if (!aceitaRevisao(d)) return null;
+  const R = S.revMapa && S.revMapa.id===id ? S.revMapa : null;
+  const ocupado = R && (R.fase==='lendo' || R.fase==='gravando');
+  const inp = el('input',{type:'file', accept:'application/pdf,.pdf', hidden:true, onchange:e=>{ const fl=e.target.files[0]; e.target.value=''; if (fl) lerRevMapa(id, fl); }});
+  const bMapa = el('button',{class:'btn mini', disabled: ocupado ? true : null,
+    title:'Escolha o PDF novo do "Mapa de Cotação" do UAU, ou arraste o PDF para este botão. Mostra o que mudou antes de gravar.',
+    onclick:()=>inp.click()}, ocupado && R.fase==='lendo' ? 'Lendo o mapa…' : '↻ Recarregar mapa de cotação');
+  bMapa.addEventListener('dragover', e=>{ e.preventDefault(); bMapa.classList.add('solta'); });
+  bMapa.addEventListener('dragleave', ()=>bMapa.classList.remove('solta'));
+  bMapa.addEventListener('drop', e=>{ e.preventDefault(); bMapa.classList.remove('solta'); const fl = (e.dataTransfer && e.dataTransfer.files || [])[0]; if (fl) lerRevMapa(id, fl); else toast('Solte o PDF do mapa do UAU.'); });
+  const aberto = S.revForn===id;
+  const bForn = el('button',{class:'btn mini', 'aria-expanded': aberto ? 'true' : 'false', 'aria-haspopup':'menu', title:'Escolha o fornecedor e carregue o orçamento novo dele',
+    onclick:()=>{ S.revForn = aberto ? null : id; S.revVer = null; render(); }}, '↻ Recarregar orçamento do fornecedor ▾');
+  const lista = aberto ? el('div',{class:'pop-rev', role:'menu'}, el('div',{class:'small muted'}, 'De qual fornecedor?'),
+    M.forns.length ? M.forns.map((f,ix)=>el('button',{class:'op', role:'menuitem', onclick:()=>{ S.revForn = null; render(); carregarOrcamentoFornecedor(id, f); }},
+      f.nome || f.nomeInformado || `Fornecedor ${ix+1}`)) : el('div',{class:'small'}, 'Nenhum fornecedor nesta cotação.')) : null;
+  return el('div',{class:'recarregar'}, inp, bMapa, el('span',{class:'pop-ancora'}, bForn, lista));
+}
+
+async function lerRevMapa(id, file){
+  const tk = novoId('r');
+  S.revMapa = {tk, id, fase:'lendo', arquivo:file.name, file, todos:false};
+  S.revForn = null; S.revVer = null;
+  render(); setTimeout(()=>{ const s=document.getElementById('rev-mapa'); if (s) s.scrollIntoView({behavior:'smooth', block:'nearest'}); }, 50);
+  const vivo = () => S.revMapa && S.revMapa.tk===tk;
+  try {
+    if (!/pdf/i.test(file.type||'') && !/\.pdf$/i.test(file.name||'')) throw new Error('o arquivo não é PDF');
+    const m = montarMapaUAU(await textoPaginas(await abrirPdf(await file.arrayBuffer())));
+    if (!vivo()) return;
+    if (!m){ Object.assign(S.revMapa, {fase:'erro', msg:'Este PDF não é um "Mapa de Cotação" do UAU: não achei os itens. Nada foi mudado.'}); render(); return; }
+    const d = S.docs.get(id) || {};
+    Object.assign(S.revMapa, {m, fase: m.numero && Number(m.numero)===Number(d.numero) ? 'confere' : 'numero'});
+    render();
+  } catch(e){ if (vivo()){ Object.assign(S.revMapa, {fase:'erro', msg:'Não foi possível ler o PDF: '+(e.message||e)+'. Nada foi mudado.'}); render(); } }
+}
+
+/* Compara o mapa atual com o PDF novo. Casa pelo código do insumo; sem código, pela descrição. Nunca pela posição. */
+function difMapa(d, m){
+  const atuais = Object.entries(d.itens||{}).filter(([,v])=>v && typeof v==='object').map(([iid,v])=>Object.assign({id:iid}, v)).sort((a,b)=>(a.ordem||0)-(b.ordem||0));
+  const usados = new Set(), par = m.itens.map(()=>null);
+  const pega = (k, a) => { par[k] = a; usados.add(a.id); };
+  for (const mesmaDesc of [true, false]) m.itens.forEach((n,k)=>{   // código repetido: primeiro o de mesma descrição
+    const ic = icChave(n.insumo); if (par[k] || !ic) return;
+    const a = atuais.find(x=>!usados.has(x.id) && icChave(x.insumo)===ic && (!mesmaDesc || semAcento(x.descricao)===semAcento(n.descricao)));
+    if (a) pega(k, a);
+  });
+  m.itens.forEach((n,k)=>{
+    const dc = semAcento(n.descricao); if (par[k] || !dc) return;
+    const a = atuais.find(x=>!usados.has(x.id) && (!icChave(x.insumo) || !icChave(n.insumo)) && semAcento(x.descricao)===dc);
+    if (a) pega(k, a);
+  });
+  const linhas = [], vazios = [];
+  let novos = 0, saem = 0, quant = 0, desc = 0, unid = 0;
+  m.itens.forEach((n,k)=>{
+    const a = par[k], ordem = k+1;
+    if (!a){ novos++; linhas.push({tipo:'novo', n, ordem}); return; }
+    const mud = {};
+    const qa = Number(a.quant)||0, qn = Number(n.quant)||0;
+    if (Math.abs(qa-qn) > 1e-9){ mud.quant = {de:qa, para:qn}; quant++; }
+    if (txtLimpo(a.descricao)!==txtLimpo(n.descricao)){ mud.descricao = {de:a.descricao||'', para:n.descricao}; desc++; }
+    if (unidNorm(a.unid)!==unidNorm(n.unid)){ mud.unid = {de:a.unid||'', para:n.unid}; unid++; }
+    linhas.push({tipo: Object.keys(mud).length ? 'mudou' : 'igual', a, n, mud, ordem});
+  });
+  for (const a of atuais){
+    if (usados.has(a.id)) continue;
+    if (!txtLimpo(a.insumo) && !txtLimpo(a.descricao)){ vazios.push(a.id); continue; }   // linha em branco: sai sem contar
+    saem++; linhas.push({tipo:'saiu', a});
+  }
+  const cab = [];
+  for (const [campo, rot] of CAB_REV){ const v = txtLimpo(m[campo]); if (v && v!==txtLimpo(d[campo])) cab.push({campo, rot, de:d[campo]||'', para:v}); }
+  return {linhas, vazios, cab, novos, saem, quant, desc, unid, iguais: linhas.filter(l=>l.tipo==='igual').length,
+    igual: !novos && !saem && !quant && !desc && !unid && !cab.length};
+}
+/* "2 itens novos, 1 saiu, 3 quantidades mudaram" — vale para a prévia (difMapa) e para a revisão gravada */
+function resumoRev(r){
+  const n = k => Array.isArray(r[k]) ? r[k].length : (Number(r[k])||0);
+  const outros = Array.isArray(r.outros) ? r.outros : [];
+  const nDesc = r.linhas ? r.desc : outros.filter(o=>o.itemId && o.campo==='descricao').length;
+  const nUnid = r.linhas ? r.unid : outros.filter(o=>o.itemId && o.campo==='unid').length;
+  const cab = (r.linhas ? r.cab : outros.filter(o=>!o.itemId)).map(o=>String(o.rot||o.campo).toLowerCase());
+  const nNovos = n('novos'), nSaem = r.linhas ? r.saem : n('saiu'), nQuant = n('quant');
+  const p = [];
+  if (nNovos) p.push(nNovos===1 ? '1 item novo' : `${nNovos} itens novos`);
+  if (nSaem) p.push(nSaem===1 ? '1 saiu' : `${nSaem} saíram`);
+  if (nQuant) p.push(nQuant===1 ? '1 quantidade mudou' : `${nQuant} quantidades mudaram`);
+  if (nDesc) p.push(nDesc===1 ? '1 descrição mudou' : `${nDesc} descrições mudaram`);
+  if (nUnid) p.push(nUnid===1 ? '1 unidade mudou' : `${nUnid} unidades mudaram`);
+  if (cab.length) p.push((cab.length>1 ? cab.slice(0,-1).join(', ')+' e '+cab[cab.length-1] : cab[0]) + (cab.length>1 ? ' mudaram' : ' mudou'));
+  return p.join(', ') || 'sem mudança';
+}
+
+/* Painel de conferência: aparece logo abaixo da barra, antes do mapa. Devolve [] ou [section]. */
+function painelRevMapa(id, d, M){
+  const R = S.revMapa;
+  if (!R || R.id!==id) return [];
+  const fechar = ()=>{ S.revMapa = null; render(); };
+  const sec = el('section',{class:'painel leitura rev-mapa', id:'rev-mapa', 'aria-live':'polite'});
+  const n = nRevMapa(d) + 1;
+  const topo = tit => el('div',{class:'barra'}, el('h3',{style:'margin:0'}, tit), el('span',{class:'esp'}),
+    R.fase==='gravando' ? null : el('button',{class:'btn mini', onclick:fechar}, R.fase==='lendo' ? 'Parar' : 'Fechar'));
+  if (R.fase==='lendo' || R.fase==='gravando'){ sec.append(topo(`Mapa novo: "${R.arquivo}"`), el('p',{class:'muted'}, R.fase==='lendo' ? 'Lendo o PDF do mapa…' : 'Gravando a revisão…')); return [sec]; }
+  if (R.fase==='erro'){ sec.append(topo(`Mapa novo: "${R.arquivo}"`), el('p',{class:'aviso'}, R.msg||'')); return [sec]; }
+  if (R.fase==='numero'){
+    sec.append(topo(`Mapa novo: "${R.arquivo}"`),
+      el('p',{class:'aviso'}, R.m.numero ? `O PDF é do mapa nº ${R.m.numero}, esta cotação é a nº ${d.numero}.` : `Não achei o nº do mapa neste PDF. Esta cotação é a nº ${d.numero}.`,
+        ' Confira se escolheu o arquivo certo.'),
+      el('div',{class:'barra', style:'margin-top:10px'}, el('span',{class:'esp'}),
+        el('button',{class:'btn', onclick:fechar}, 'Cancelar'),
+        el('button',{class:'btn perigo', onclick:()=>{ R.fase='confere'; R.numOk=true; render(); }}, 'É este mesmo, comparar assim')));
+    return [sec];
+  }
+  const D = difMapa(d, R.m);
+  if (D.igual){
+    sec.append(topo(`Mapa novo: "${R.arquivo}"`), el('p',{class:'muted', style:'margin:6px 0 0'}, `O PDF é igual ao mapa atual (${R.m.itens.length} itens). Nada para gravar.`));
+    return [sec];
+  }
+  sec.append(topo(`Revisão ${n} do mapa: ${resumoRev(D)}`));
+  sec.append(el('p',{class:'small muted', style:'margin:4px 0 8px'}, `Do arquivo "${R.arquivo}"`+(R.numOk && R.m.numero ? ` (mapa nº ${R.m.numero})` : '')+'. Confira antes de gravar.'));
+  if (D.cab.length) sec.append(el('ul',{class:'notas small'}, D.cab.map(c=>el('li',{}, `${c.rot}: `, el('s',{class:'de'}, c.campo==='data' ? fmtData(c.de) : (c.de||'vazio')), ' → ', el('b',{}, c.campo==='data' ? fmtData(c.para) : c.para)))));
+  const deP = (de, para, fmt=(x=>x)) => [el('s',{class:'de'}, fmt(de)), ' → ', el('b',{}, fmt(para))];
+  const tb = el('tbody');
+  const ordem = {novo:0, saiu:1, mudou:2, igual:3};
+  const mostrar = D.linhas.filter(l=>R.todos || l.tipo!=='igual').slice().sort((x,y)=>ordem[x.tipo]-ordem[y.tipo] || (x.ordem||0)-(y.ordem||0));
+  for (const l of mostrar){
+    const it = l.n || l.a, mu = l.mud || {};
+    const rot = {novo:'novo', saiu:'sai', mudou:'muda', igual:''}[l.tipo];
+    tb.append(el('tr',{class:'rv-'+l.tipo},
+      el('td',{class:'rv-tag'}, rot),
+      el('td',{class:'small'}, it.insumo||''),
+      el('td',{}, mu.descricao ? deP(mu.descricao.de, mu.descricao.para) : it.descricao),
+      el('td',{style:'text-align:center'}, mu.unid ? deP(mu.unid.de, mu.unid.para) : (it.unid||'')),
+      el('td',{class:'num'}, mu.quant ? deP(mu.quant.de, mu.quant.para, fmtQ) : fmtQ(Number(it.quant)||0))));
+  }
+  sec.append(el('div',{class:'rolar'}, el('table',{},
+    el('thead',{}, el('tr',{}, el('th',{},''), el('th',{},'Insumo'), el('th',{},'Descrição'), el('th',{style:'text-align:center'},'Un'), el('th',{class:'num'},'Qtd'))), tb)));
+  const notas = [];
+  if (D.iguais) notas.push(el('li',{}, `${D.iguais} ${D.iguais>1?'itens continuam iguais':'item continua igual'}. `,
+    el('button',{class:'link', onclick:()=>{ R.todos = !R.todos; render(); }}, R.todos ? 'Esconder' : 'Mostrar')));
+  const comPreco = D.linhas.filter(l=>l.tipo==='saiu' && M.forns.some(f=>M.preco(f.id, l.a.id)!=null)).length;
+  if (D.linhas.some(l=>l.a && l.tipo!=='saiu') && M.forns.length) notas.push(el('li',{}, 'Os preços que os fornecedores já deram continuam nos itens que ficam.'));
+  if (D.novos) notas.push(el('li',{}, `Os itens novos ficam "não cotou" até cada fornecedor mandar preço.`));
+  if (D.saem) notas.push(el('li',{}, `Os itens que saem deixam o mapa, mas ficam guardados na revisão${comPreco ? ` (${comPreco} ${comPreco>1?'tinham':'tinha'} preço de fornecedor)` : ''}.`));
+  if (D.vazios.length) notas.push(el('li',{}, D.vazios.length>1 ? `${D.vazios.length} linhas em branco saem.` : '1 linha em branco sai.'));
+  sec.append(el('ul',{class:'notas small'}, notas));
+  sec.append(el('div',{class:'barra'}, el('span',{class:'small muted'}, `Mapa atual: ${M.itens.length} itens · PDF novo: ${R.m.itens.length} itens`), el('span',{class:'esp'}),
+    el('button',{class:'btn', onclick:fechar}, 'Cancelar'),
+    el('button',{class:'btn pri', onclick:()=>gravarRevMapa(id)}, `Gravar revisão ${n}`)));
+  return [sec];
+}
+
+async function gravarRevMapa(id){
+  const R = S.revMapa;
+  if (!R || R.id!==id || !R.m || R.fase!=='confere') return;
+  let d = S.docs.get(id);
+  if (!d || !aceitaRevisao(d)){ toast('A cotação não está mais em montagem. Nada foi gravado.'); S.revMapa = null; render(); return; }
+  if (difMapa(d, R.m).igual){ render(); return; }
+  R.fase = 'gravando'; render();
+  const n = nRevMapa(d) + 1;
+  // PDF da revisão: mesma pasta "anexos" do Storage, em <cotação>/mapa/ (o Excluir da cotação já apaga essa pasta)
+  let pdf = null;
+  try {
+    const seguro = R.arquivo.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').slice(-80);
+    const caminho = `${id}/mapa/${Date.now()}-rev${n}-${seguro}`;
+    const {error} = await sb.storage.from('anexos').upload(caminho, R.file, {contentType:'application/pdf', upsert:false});
+    if (error) throw error;
+    pdf = {caminho, nome:R.arquivo, tam:R.file.size};
+  } catch(e){ toast('O PDF não foi guardado ('+((e && e.message)||e)+'). A revisão grava só o nome do arquivo.'); }
+  if (S.revMapa!==R) return;   // fechou durante o envio
+  d = S.docs.get(id) || d;       // pode ter mudado enquanto o PDF subia
+  const D = difMapa(d, R.m);
+  const itens = {}, rec = {novos:[], saiu:[], quant:[], outros:[]};
+  for (const l of D.linhas){
+    if (l.tipo==='novo'){
+      const iid = novoId('i')+l.ordem;
+      itens[iid] = Object.assign({ordem:l.ordem}, l.n);
+      rec.novos.push({itemId:iid, insumo:l.n.insumo||'', descricao:l.n.descricao||'', unid:l.n.unid||'', quant:Number(l.n.quant)||0});
+    } else if (l.tipo==='saiu'){
+      itens[l.a.id] = null;
+      rec.saiu.push({itemId:l.a.id, insumo:l.a.insumo||'', descricao:l.a.descricao||'', unid:l.a.unid||'', quant:Number(l.a.quant)||0});
+    } else {
+      const p = {}, a = l.a, mu = l.mud;
+      if ((a.ordem||0)!==l.ordem) p.ordem = l.ordem;
+      if (mu.quant){ p.quant = mu.quant.para; rec.quant.push({itemId:a.id, insumo:a.insumo||'', descricao:l.n.descricao||'', de:mu.quant.de, para:mu.quant.para}); }
+      if (mu.descricao){ p.descricao = mu.descricao.para; rec.outros.push({itemId:a.id, insumo:a.insumo||'', campo:'descricao', de:mu.descricao.de, para:mu.descricao.para}); }
+      if (mu.unid){ p.unid = mu.unid.para; rec.outros.push({itemId:a.id, insumo:a.insumo||'', campo:'unid', de:mu.unid.de, para:mu.unid.para}); }
+      if (!txtLimpo(a.insumo) && l.n.insumo) p.insumo = l.n.insumo;
+      for (const k of ['ultPreco','ultData','ultFornecedor']) if (l.n[k]!=null && l.n[k]!==a[k]) p[k] = l.n[k];   // "última compra" do UAU: atualiza sem contar como mudança
+      if (Object.keys(p).length) itens[a.id] = p;
+    }
+  }
+  for (const v of D.vazios) itens[v] = null;
+  const patch = {itens, mapaRev:n};
+  for (const c of D.cab){ patch[c.campo] = c.para; rec.outros.push({campo:c.campo, rot:c.rot, de:c.de, para:c.para}); }
+  const reg = Object.assign({n, em:new Date().toISOString()}, quem(), {arquivo:R.arquivo, pdf},
+    R.m.numero && Number(R.m.numero)!==Number(d.numero) ? {numeroPdf:R.m.numero} : null,
+    rec, {itensAntes: D.linhas.filter(l=>l.a).length, itensDepois: R.m.itens.length});
+  patch.mapaRevisoes = revisoesMapa(d).concat([reg]);
+  S.revMapa = null;
+  await salvar(id, patch, `Revisão ${n} do mapa (${resumoRev(reg)}) · ${R.arquivo}`);
+  toast(`Revisão ${n} do mapa gravada: ${resumoRev(reg)}.`);
+}
+
+/* Selo "Mapa rev. N · dd/mm" ao lado do título; o clique abre o resumo de cada revisão. */
+function seloRevMapa(id, d){
+  const N = nRevMapa(d); if (!N) return null;
+  const ult = ultRevMapa(d), revs = revisoesMapa(d).slice().reverse();
+  const aberto = S.revVer===id;
+  const b = el('button',{class:'selo-rev', 'aria-expanded': aberto ? 'true' : 'false',
+    title: `Revisão ${N} do mapa${ult ? ': '+resumoRev(ult) : ''}. Clique para ver as revisões.`,
+    onclick:()=>{ S.revVer = aberto ? null : id; S.revForn = null; render(); }}, `Mapa rev. ${N}`+(ult && fmtDM(ult.em) ? ' · '+fmtDM(ult.em) : ''));
+  const item = x => [x.insumo, x.descricao].filter(Boolean).join(' · ');
+  const pop = !aberto ? null : el('div',{class:'pop-rev rev-lista'},
+    revs.length ? revs.map(r=>el('div',{class:'rv-bloco'},
+      el('div',{}, el('b',{}, `Rev. ${r.n||'?'}`), el('span',{class:'muted'}, ` · ${fmtDH(r.em)}${r.porNome ? ' · '+r.porNome : ''}`)),
+      el('div',{}, resumoRev(r)),
+      el('ul',{},
+        (r.novos||[]).map(x=>el('li',{class:'rv-n'}, '+ ', item(x), ` (${fmtQ(x.quant)} ${x.unid||''})`)),
+        (r.saiu||[]).map(x=>el('li',{class:'rv-s'}, '− ', item(x), ` (era ${fmtQ(x.quant)} ${x.unid||''})`)),
+        (r.quant||[]).map(x=>el('li',{}, item(x), `: qtd ${fmtQ(x.de)} → ${fmtQ(x.para)}`)),
+        (r.outros||[]).map(x=>el('li',{}, x.itemId ? `${x.insumo||'item'}: ${x.campo==='unid'?'unidade':'descrição'} "${x.de}" → "${x.para}"`
+          : `${x.rot||x.campo}: ${x.campo==='data' ? fmtData(x.de) : (x.de||'vazio')} → ${x.campo==='data' ? fmtData(x.para) : x.para}`))),
+      r.pdf && r.pdf.caminho ? el('div',{}, '📄 ', el('a',{class:'link', href:'#', onclick:e=>{ e.preventDefault(); abrirAnexo(r.pdf); }}, r.pdf.nome || r.arquivo || 'PDF do mapa'))
+        : r.arquivo ? el('div',{class:'muted'}, `Arquivo: ${r.arquivo} (PDF não guardado)`) : null))
+    : el('div',{class:'muted'}, `Revisão ${N}: sem detalhes guardados.`));
+  return el('span',{class:'pop-ancora selo-ancora'}, b, pop);
+}
+/* Etiquetas da última revisão nas linhas do mapa: "novo", "alterado" e "era 8" */
+function marcaRevItem(d, it){
+  const r = ultRevMapa(d); if (!r) return null;
+  if ((r.novos||[]).some(x=>x.itemId===it.id)) return el('span',{class:'tag-rev novo', title:`Entrou na revisão ${r.n} do mapa: precisa de preço dos fornecedores`}, 'novo');
+  const o = (r.outros||[]).filter(x=>x.itemId===it.id);
+  if (o.length) return el('span',{class:'tag-rev mud', title: o.map(x=>`${x.campo==='unid'?'Unidade':'Descrição'} era "${x.de}"`).join(' · ')+` (rev. ${r.n})`}, 'alterado');
+  return null;
+}
+function eraQuant(d, it){
+  const r = ultRevMapa(d); if (!r) return null;
+  const q = (r.quant||[]).find(x=>x.itemId===it.id);
+  if (!q || Number(it.quant)===Number(q.de)) return null;
+  return el('span',{class:'era-q', title:`Quantidade antes da revisão ${r.n} do mapa`}, `era ${fmtQ(q.de)}`);
+}
+document.addEventListener('click', e=>{ if ((S.revForn || S.revVer) && !(e.target.closest && e.target.closest('.pop-ancora'))){ S.revForn = null; S.revVer = null; render(); } });
+document.addEventListener('keydown', e=>{ if (e.key==='Escape' && (S.revForn || S.revVer)){ S.revForn = null; S.revVer = null; render(); } });
+window.addEventListener('hashchange', ()=>{ S.revMapa = null; S.revForn = null; S.revVer = null; });
 
 /* ---------- PDF em 1 folha ---------- */
 function baixarPDF(id){
