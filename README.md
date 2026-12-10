@@ -28,6 +28,7 @@ Arquivos:
 - `js/config.js`: endereço e chave pública do Supabase (**preencher**)
 - `supabase/schema.sql`: tabela, função de mesclar o documento e pasta de anexos
 - `supabase/equipe.sql`: quem é quem (papéis), quem lê, cria e apaga cotação, e as funções que gravam (`cotacao_patch`) e mudam a etapa (`cotacao_etapa`), conferindo o papel de quem grava; também as funções da tela "Equipe e obras" (só o desenvolvedor)
+- `supabase/previo.sql`: só para um banco que já tem o `equipe.sql` instalado: acrescenta o orçamento prévio (etapa 0). O `equipe.sql` novo já traz tudo isso
 - `supabase/obras.sql`: lista oficial das obras (`public.obras`). A obra pode existir sem orçamento; importar o orçamento de uma obra cria ou atualiza a obra
 - `supabase/fornecedor.sql` + `fornecedor.html`: link secreto por fornecedor (vale 15 dias e só enquanto a cotação está "Em cotação"); o fornecedor, sem login, preenche preço, marca, frete, pagamento, prazo e validade, que caem direto na coluna dele. Ele só enxerga a própria coluna.
 - `supabase/historico.sql`: histórico de compras do UAU (importado pelo botão "Histórico do UAU", a partir do relatório "Feedback de compras" em .xlsx) e o resumo por IC usado no mapa: última compra, melhor 12 meses, melhor 3 anos
@@ -92,7 +93,7 @@ Cada login precisa de uma linha na tabela `public.equipe`. Ela muda pelo **SQL E
 | `diretoria` | a única que aprova a cotação (etapa 2) e a OC (etapa 5); pode devolver com o motivo. Também monta como Compras (cria, edita, fornecedores, OC e pedido) |
 | `dev` | desenvolvedor: pode tudo, em qualquer obra (montar, aprovar, confirmar a chegada) e cuida da equipe e das obras na tela "Equipe e obras". Aparece como "Desenvolvedor" |
 | `gerente_obras` | vê tudo e confirma a chegada do material em qualquer obra; não aprova nem monta |
-| `obra` | confirma a chegada do material, item por item. Com `obra_id`, só vê e só confirma as cotações daquela obra; sem `obra_id`, todas as obras. Não vê o mapa de preços |
+| `obra` | confirma a chegada do material, item por item. Com `obra_id`, só vê e só confirma as cotações daquela obra; sem `obra_id`, todas as obras. Não vê o mapa de preços. Também pede **orçamento prévio** (só da obra dele; sem `obra_id`, de qualquer obra) e depois só acompanha |
 
 Sem linha na tabela: o site mostra "Seu acesso ainda não foi liberado" e fica só para olhar.
 
@@ -144,6 +145,15 @@ Diretoria e desenvolvedor também podem fazer as etapas de Compras; o desenvolve
 A cotação fica **Concluída** quando tudo chegou; se chegou só uma parte, fica **Entrega parcial**.
 As travas também valem no banco: a etapa só muda pela função `cotacao_etapa`, que confere o papel; depois de aprovada, preço, item e escolha não mudam mais (só reabrindo); a obra só grava a chegada do material.
 Cotações antigas continuam valendo: "Em cotação" = etapa 1, "Aguardando aprovação" = etapa 2 (agora só falta a diretoria), "Aprovada" = etapa 3 e "Pedido feito" = etapa 7 (falta a obra confirmar).
+
+## Orçamento prévio (etapa 0)
+Para quando a obra pede preço com antecedência (por exemplo, 2 meses antes de comprar), para Compras preparar o fornecedor.
+- Quem pede: a obra (engenheiro, só da obra dele), Compras, diretoria ou desenvolvedor. Botão **+ Orçamento prévio**: obra, **comprar em** (data), material, itens (digitados ou lidos do PDF do mapa do UAU) e observação.
+- Fica na aba **Orçamentos prévios** da lista, separada das cotações: obra, material, comprar em ("em N dias" ou "atrasado") e situação. Até 15 dias da data fica em destaque.
+- Compras preenche fornecedores e preços no mesmo mapa da cotação. Situações: **Prévio: cotando** → **Prévio pronto** (volta com "Voltar a cotar"). Sem aprovação e sem OC: os preços são só referência.
+- **Cancelar prévio** pede o motivo; sai da lista (fica em "Ver os cancelados" e dá para reabrir).
+- **Comprar agora** (Compras, diretoria, desenvolvedor) leva a mesma cotação para a etapa 1, com o mesmo histórico. Os preços do prévio viram a revisão anterior de cada fornecedor ("Rev. N" e "antes x" no mapa) e os campos ficam vazios para o preço de agora. Daí para a frente é uma cotação normal; a tela mostra "Começou como orçamento prévio em dd/mm". Se o mapa do UAU chegar depois, use "Recarregar mapa de cotação" (o nº do UAU entra na cotação).
+- No banco: status `previo`, `previo_ok` e `previo_cancelado`, conferidos por `cotacao_etapa` e `cotacao_patch` (`equipe.sql`). Num banco já instalado, rode `previo.sql` **antes** de publicar o site.
 
 ## Custos
 O plano grátis do Supabase (500 MB de banco e 1 GB de arquivos) deve bastar para as cotações por bastante tempo. Projetos grátis param depois de uma semana sem uso e voltam com um clique no painel. Se isso atrapalhar, o plano Pro custa US$ 25 por mês.

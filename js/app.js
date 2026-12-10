@@ -62,8 +62,16 @@ const PROCESSOS = [
   {nome:'Ordem de compra', etapas:['Ordem de compra','Aprovação da OC','OC aprovada']},
   {nome:'Finalização',     etapas:['Pedido feito','Confirmação da obra']},
 ];
+/* Orçamento prévio (etapa 0, antes das 8): a obra pede preço com antecedência; sem aprovação e sem OC.
+   "Comprar agora" leva a mesma cotação para cotando (etapa 1). Telas na parte "ORÇAMENTO PRÉVIO". */
+Object.assign(STATUS, {
+  previo:          {label:'Prévio: cotando',  cls:'st-previo',    feitas:0, quem:'compras', previo:true, agora:'Compras pede preço aos fornecedores. É só referência: sem aprovação e sem ordem de compra.'},
+  previo_ok:       {label:'Prévio: pronto',   cls:'st-previo-ok', feitas:0, quem:null,      previo:true, agora:'Preços prontos. Espera a data de comprar. Na hora, Compras clica em "Comprar agora".'},
+  previo_cancelado:{label:'Prévio cancelado', cls:'st-pedido',    feitas:0, quem:null,      previo:true, agora:'Orçamento prévio cancelado. Saiu da lista.'},
+});
 const stKey = d => STATUS[d && d.status] ? d.status : 'cotando';   // doc sem status ou com status estranho = etapa 1
 const stDe = d => STATUS[stKey(d)];
+const ehPrevio = d => !!STATUS[stKey(d)].previo;
 /* aprovação da cotação: a nova (um clique da diretoria) ou, em cotação antiga, a da diretoria no modelo de 2 cliques */
 const aprovCot = d => { const ap = (d && d.aprovacoes) || {}; return (ap.cotacao && ap.cotacao.em) ? ap.cotacao : (ap.diretoria && ap.diretoria.em) ? ap.diretoria : null; };
 const aprovOC = d => { const ap = (d && d.aprovacoes) || {}; return ap.oc && ap.oc.em ? ap.oc : null; };
@@ -87,6 +95,7 @@ const PODE = {
   escritorio:['compras','diretoria','dev'],                    // Drive, orçamentos, histórico do UAU, ligar ao orçamento, excluir
   precos:    ['compras','diretoria','gerente_obras','dev'],    // ver o mapa de preços (a obra não vê)
   equipe:    ['dev'],                                          // tela "Equipe e obras"
+  previo:    ['compras','diretoria','dev','obra'],             // pedir orçamento prévio (a obra, só da obra dela)
 };
 function pode(acao, d){
   const p = papel(); if (!p) return false;
@@ -532,7 +541,8 @@ function viewLista(){
   const out = [];
   const prioObra = d => ((ehObra()||ehGerente()) && ['pedido','entrega'].includes(stKey(d))) ? 0     // obra: primeiro o que está para chegar
     : (ehDiretoria() && ['aprovacao','oc_aprovacao'].includes(stKey(d))) ? 0 : 1;                       // diretoria: primeiro o que espera aprovação
-  const docs = [...S.docs.entries()].filter(([,d])=>daMinhaObra(d)).map(([id,d])=>({id,d,M:modelo(d)}))
+  const previos = [...S.docs.entries()].filter(([,d])=>daMinhaObra(d) && ehPrevio(d));   // orçamento prévio: aba própria, não se mistura
+  const docs = [...S.docs.entries()].filter(([,d])=>daMinhaObra(d) && !ehPrevio(d)).map(([id,d])=>({id,d,M:modelo(d)}))
     .sort((a,b)=>prioObra(a.d)-prioObra(b.d) || (Number(b.d.numero)||0)-(Number(a.d.numero)||0));
   const cont = {};
   for (const [k,,f] of FILTROS) cont[k] = docs.filter(x=>f(stKey(x.d))).length;
@@ -546,11 +556,14 @@ function viewLista(){
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.orcAberto=!S.orcAberto; if(S.orcAberto) lerOrcamentos(); render();}}, S.orcAberto?'Fechar orçamentos':'Orçamentos das obras') : null,
     podeMexer() ? el('button',{class:'btn', onclick:()=>{S.histAberto=!S.histAberto; if(S.histAberto) lerInfoHist(); render();}}, S.histAberto?'Fechar histórico':'Histórico do UAU') : null,
     pode('equipe') ? el('button',{class:'btn', onclick:()=>{S.equipeAberta=!S.equipeAberta; if(S.equipeAberta) lerEquipe(); render();}}, S.equipeAberta?'Fechar equipe e obras':'Equipe e obras') : null,
-    pode('montar') ? el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; render();}}, S.novaAberta?'Fechar':'+ Nova cotação') : null
+    pode('previo') ? botaoNovoPrevio() : null,
+    pode('montar') ? el('button',{class:'btn pri', onclick:()=>{S.novaAberta=!S.novaAberta; S.aba='cotacoes'; render();}}, S.novaAberta?'Fechar':'+ Nova cotação') : null
   ));
   const av = avisoAcesso(); if (av) out.push(av);
   if (S.orcAberto && podeMexer()) out.push(painelOrc());
   if (S.histAberto && podeMexer()) out.push(painelHist());
+  out.push(abasLista(docs.length, previos));                            // Cotações | Orçamentos prévios
+  if (S.aba==='previos') return out.concat(viewPrevios(previos));
   out.push(el('div',{class:'filtros', role:'group', 'aria-label':'Filtrar por situação'},
     FILTROS.map(([k,l])=>el('button',{class:'filtro', 'aria-pressed':String(S.filtro===k), onclick:()=>{S.filtro=k; S.filtroMexido=true; render();}}, `${l} (${cont[k]||0})`))
   ));
@@ -588,7 +601,7 @@ function viewLista(){
             : el('span',{class:'muted'}, '—'))
         : el('td',{class:'num'}, mf ? [el('div',{style:'font-weight:600'},'R$ '+fmtR(M.porForn[mf.id].total)), el('div',{class:'muted small'}, curto(mf.nome))] : el('span',{class:'muted'},'incompleta'));
       tb.append(el('tr',{onclick:()=>{location.hash='cot-'+id;}, tabindex:'0', onkeydown:e=>{if(e.key==='Enter') location.hash='cot-'+id;}},
-        el('td',{class:'nro'}, d.numero),
+        el('td',{class:'nro'}, d.numero || '—'),
         el('td',{class:'num m-esc', style:'text-align:left'}, fmtData(d.data)),
         el('td',{}, el('div',{style:'font-weight:500'}, d.assunto||'—'), el('div',{class:'muted small'}, [d.obra,d.empresa].filter(Boolean).join(' · ')),
           el('div',{class:'muted small so-celular'}, fmtData(d.data)+' · '+M.itens.length+' itens'+(visaoObra && prev.length ? ' · previsão '+fmtData(prev[prev.length-1]) : '')),
@@ -867,6 +880,329 @@ async function criar(e){
   S.novaAberta=false; location.hash='cot-'+id; S.editando=true; agendar();
 }
 
+/* ---------- ORÇAMENTO PRÉVIO (etapa 0, antes das 8) ----------
+   A obra (ou Compras) pede preço com antecedência, por exemplo 2 meses antes de comprar.
+   Compras preenche fornecedores e preços no mesmo mapa da cotação. Sem aprovação e sem OC: os preços são só referência.
+   status: previo (cotando) → previo_ok (pronto, esperando a data) ⇄ previo; previo_cancelado (com motivo, dá para reabrir).
+   "Comprar agora" (previo ou previo_ok → cotando) leva ESTA MESMA cotação para a etapa 1: o banco (cotacao_etapa) guarda
+   os preços do prévio como a revisão anterior de cada fornecedor (o mapa mostra "antes x") e deixa os campos vazios.
+   doc.previo = {criadoEm, por, porNome, comprarEm, cancelamento?, convertidoEm?, convertidoPorNome?} */
+const PREVIO_PERTO = 15;   // dias: destaca na lista quem está perto da data de comprar
+const objPrevio = d => (d && d.previo && typeof d.previo==='object') ? d.previo : {};
+/* "em 12 dias", "hoje", "atrasado 3 dias"; perto = 15 dias ou menos (ou já passou) */
+function prazoPrevio(iso){
+  const t = Date.parse(String(iso||'').slice(0,10)), h = Date.parse(hoje());
+  if (!isFinite(t)) return null;
+  const n = Math.round((t-h)/86400000);
+  const txt = n<-1 ? `atrasado ${-n} dias` : n===-1 ? 'atrasado 1 dia' : n===0 ? 'hoje' : n===1 ? 'amanhã' : `em ${n} dias`;
+  return {n, txt, perto: n<=PREVIO_PERTO};
+}
+/* dd/mm (e o ano, se não for este) */
+const dataPrevio = iso => { const s = fmtData(iso); return !s ? '' : s.slice(6)===hoje().slice(0,4) ? s.slice(0,5) : s; };
+const chipPrazo = pz => pz ? el('span',{class:'prazo'+(pz.n<0 ? ' atrasado' : pz.perto ? ' perto' : '')}, pz.txt) : null;
+
+function tituloCot(d){
+  if (ehPrevio(d)) return 'Orçamento prévio' + (d.numero ? ` · mapa nº ${d.numero}` : '');
+  return d.numero ? `Cotação nº ${d.numero}` : 'Cotação (sem nº do UAU)';
+}
+/* na cotação que veio de um prévio: "Começou como orçamento prévio em dd/mm" */
+function metaPrevio(d){
+  const pv = objPrevio(d);
+  if (ehPrevio(d) || !pv.criadoEm) return null;
+  return el('span',{class:'veio-previo', title:[pv.porNome ? 'Pedido por '+pv.porNome : '', pv.comprarEm ? 'comprar em '+fmtData(pv.comprarEm) : '',
+      pv.convertidoEm ? 'virou cotação em '+fmtDH(pv.convertidoEm)+(pv.convertidoPorNome ? ' por '+pv.convertidoPorNome : '') : ''].filter(Boolean).join(' · ')},
+    'Começou como orçamento prévio em ', el('b',{}, dataPrevio(pv.criadoEm)));
+}
+
+/* ---- lista: aba "Orçamentos prévios" ---- */
+function abasLista(nCot, previos){
+  const ativos = previos.filter(([,d])=>stKey(d)!=='previo_cancelado');
+  const perto = ativos.filter(([,d])=>{ const z = prazoPrevio(objPrevio(d).comprarEm); return z && z.perto; }).length;
+  const atual = S.aba==='previos' ? 'previos' : 'cotacoes';
+  const aba = (k, ...txt) => el('button',{class:'aba', role:'tab', 'aria-selected':String(atual===k), onclick:()=>{ S.aba=k; render(); }}, ...txt);
+  return el('div',{class:'abas', role:'tablist', 'aria-label':'Cotações ou orçamentos prévios'},
+    aba('cotacoes', `Cotações (${nCot})`),
+    aba('previos', `Orçamentos prévios (${ativos.length})`,
+      perto ? el('span',{class:'aba-alerta', title:`Comprar em ${PREVIO_PERTO} dias ou menos (ou a data já passou)`}, perto===1 ? '1 perto da data' : `${perto} perto da data`) : null));
+}
+const botaoNovoPrevio = () => { const aberto = PRV.aberto && S.aba==='previos';
+  return el('button',{class:'btn'+(pode('montar') ? '' : ' pri'), title:'Pedir preço com antecedência (antes da hora de comprar)',
+    onclick:()=>{ PRV.aberto = !aberto; S.aba = 'previos'; if (PRV.aberto){ S.novaAberta = false; if (!PRV.itens.length) prvReset(); } render(); }}, aberto ? 'Fechar o prévio' : '+ Orçamento prévio'); };
+function viewPrevios(previos){
+  const out = [];
+  if (S.equipeAberta && pode('equipe')) out.push(painelEquipe());
+  if (PRV.aberto && pode('previo')) out.push(formPrevio());
+  if (S.erro) out.push(el('div',{class:'aviso'}, S.erro));
+  const q = S.busca.trim().toLowerCase();
+  const lista = previos.map(([id,d])=>({id, d, pv:objPrevio(d), pz:prazoPrevio(objPrevio(d).comprarEm), canc: stKey(d)==='previo_cancelado'}))
+    .filter(x=>!q || [x.d.numero, x.d.obra, nomeObra(obraDoc(x.d)), x.d.assunto, x.pv.porNome,
+      ...Object.values(x.d.itens||{}).map(i=>i && typeof i==='object' ? (i.descricao||'')+' '+(i.insumo||'') : '')].join(' ').toLowerCase().includes(q))
+    .sort((a,b)=>(a.pv.comprarEm||'9999').localeCompare(b.pv.comprarEm||'9999') || String(b.pv.criadoEm||'').localeCompare(String(a.pv.criadoEm||'')));
+  const ativos = lista.filter(x=>!x.canc), cancelados = lista.filter(x=>x.canc);
+  const painel = el('section',{class:'painel previos'});
+  painel.append(el('p',{class:'small muted', style:'margin:0 0 8px'},
+    'A obra pede o preço antes da hora (por exemplo, 2 meses antes). Compras cota com os fornecedores. Aqui nada é aprovado nem comprado. ',
+    'Na hora de comprar, "Comprar agora" leva o prévio para a etapa 1 da cotação. ',
+    el('span',{class:'perto-leg'}, `Em destaque: comprar em ${PREVIO_PERTO} dias ou menos.`)));
+  if (ehObra() && S.obraId) painel.append(el('p',{class:'small muted', style:'margin:0 0 8px'}, 'Mostrando só os da obra '+nomeObra(S.obraId)+'.'));
+  const tabela = xs => {
+    const tb = el('tbody');
+    for (const {id, d, pv, pz, canc} of xs){
+      const nIt = Object.values(d.itens||{}).filter(i=>i && typeof i==='object').length;
+      const ir = () => { location.hash = 'cot-'+id; };
+      tb.append(el('tr',{class: !canc && pz && pz.perto ? 'perto' : '', onclick:ir, tabindex:'0', onkeydown:e=>{ if (e.key==='Enter') ir(); }},
+        el('td',{}, el('div',{style:'font-weight:500'}, nomeObra(obraDoc(d)) || d.obra || '—'), pv.porNome ? el('div',{class:'muted small'}, 'pedido por '+pv.porNome) : null),
+        el('td',{}, el('div',{style:'font-weight:500'}, d.assunto || '—'), el('div',{class:'muted small'}, `${nIt} ${nIt===1?'item':'itens'}`+(d.numero ? ` · mapa nº ${d.numero}` : ''))),
+        el('td',{class:'pv-quando'}, el('div',{style:'font-weight:600'}, pv.comprarEm ? fmtData(pv.comprarEm) : '—'), canc ? null : chipPrazo(pz)),
+        el('td',{}, chipSituacao(d, null), canc && pv.cancelamento && pv.cancelamento.motivo ? el('div',{class:'muted small'}, pv.cancelamento.motivo) : null)));
+    }
+    return el('div',{class:'rolagem'}, el('table',{class:'lista previos-lista'},
+      el('thead',{}, el('tr',{}, ['Obra','Material','Comprar em','Situação'].map(t=>el('th',{}, t)))), tb));
+  };
+  if (!ativos.length) painel.append(el('div',{class:'vazio'}, el('p',{}, previos.length && q ? 'Nenhum orçamento prévio com essa busca.'
+    : S.loaded ? 'Nenhum orçamento prévio em andamento.' + (pode('previo') ? ' Clique em "+ Orçamento prévio" para pedir um.' : '') : 'Carregando…')));
+  else painel.append(tabela(ativos));
+  if (cancelados.length){
+    painel.append(el('div',{style:'margin-top:10px'}, el('button',{class:'link small', 'aria-expanded':String(!!S.verCancelados), onclick:()=>{ S.verCancelados=!S.verCancelados; render(); }},
+      S.verCancelados ? 'Esconder os cancelados' : `Ver os cancelados (${cancelados.length})`)));
+    if (S.verCancelados) painel.append(tabela(cancelados));
+  }
+  out.push(painel);
+  return out;
+}
+
+/* ---- formulário "Novo orçamento prévio": obra, comprar em, material, itens (na mão ou do PDF do mapa) e observação ---- */
+const PRV = {aberto:false, obra:null, comprarEm:'', assunto:'', obs:'', itens:[], m:null, arq:'', fase:'', msg:''};
+const linhaPrv = it => Object.assign({k:novoId('l'), descricao:'', unid:'UN', quant:''}, it||{});
+function prvReset(){ Object.assign(PRV, {obra:null, comprarEm:'', assunto:'', obs:'', itens:[linhaPrv()], m:null, arq:'', fase:'', msg:''}); }
+function inpPrv(k, v, set, extra){
+  const i = el('input', Object.assign({class:'cell-in', type:'text', 'data-k':k, autocomplete:'off', oninput:e=>set(e.target.value)}, extra||{}));
+  i.value = v==null ? '' : String(v);
+  return i;
+}
+function formPrevio(){
+  const fixa = ehObra() && S.obraId;   // engenheiro preso a uma obra: só a dele
+  if (fixa) PRV.obra = S.obraId;
+  const obras = obrasAtivas(), carregando = obrasCarregando();
+  if (!fixa && PRV.obra && !obras.some(o=>o.obra_id===PRV.obra)) PRV.obra = null;
+  const ocupado = PRV.fase==='lendo' || PRV.fase==='gravando';
+  const passo = (n, tit, ...kids) => el('div',{class:'passo'}, el('div',{class:'passo-tit'}, el('span',{class:'n'}, String(n)), tit), ...kids);
+
+  const p1 = passo(1, 'Obra', fixa ? el('p',{style:'margin:0'}, el('b',{}, nomeObra(S.obraId)))
+    : carregando ? el('p',{class:'muted small'}, 'Carregando as obras…')
+    : obras.length ? el('div',{class:'obras', role:'group', 'aria-label':'Obra'}, obras.map(o=>el('button',{type:'button', class:'obra-op', 'aria-pressed':String(PRV.obra===o.obra_id),
+        onclick:()=>{ PRV.obra = o.obra_id; render(); }}, o.nome)))
+    : el('p',{class:'muted small'}, 'Nenhuma obra cadastrada.'));
+
+  const data = el('input',{type:'date', class:'cell-in pv-data-in', id:'pv-comprar', 'data-k':'pv-comprar', min:hoje(), 'aria-label':'Comprar em',
+    oninput:e=>{ PRV.comprarEm = e.target.value; }, onchange:e=>{ PRV.comprarEm = e.target.value; render(); }});
+  data.value = PRV.comprarEm;
+  const pz = prazoPrevio(PRV.comprarEm);
+  const p2 = passo(2, 'Quando a obra vai comprar?', el('div',{class:'barra'}, el('label',{class:'pv-data'}, 'Comprar em ', data), chipPrazo(pz)));
+
+  const pdf = el('input',{type:'file', accept:'application/pdf,.pdf', hidden:true, onchange:e=>{ const f = e.target.files[0]; e.target.value=''; if (f) lerMapaPrevio(f); }});
+  const tb = el('tbody', {}, PRV.itens.map((it, ix)=>el('tr',{},
+    el('td',{class:'idx'}, ix+1),
+    el('td',{class:'desc'}, inpPrv('pv-d-'+it.k, it.descricao, v=>{ it.descricao = v; }, {placeholder:'Ex.: Tubo PPR 75 mm', 'aria-label':'Descrição do item '+(ix+1)}),
+      it.insumo ? el('div',{class:'small muted'}, it.insumo) : null),
+    el('td',{style:'width:74px'}, inpPrv('pv-u-'+it.k, it.unid, v=>{ it.unid = v; }, {'aria-label':'Unidade do item '+(ix+1)})),
+    el('td',{style:'width:96px'}, inpPrv('pv-q-'+it.k, it.quant, v=>{ it.quant = v; }, {class:'cell-in num', inputmode:'decimal', placeholder:'0', 'aria-label':'Quantidade do item '+(ix+1)})),
+    el('td',{style:'width:30px'}, PRV.itens.length>1 ? el('button',{type:'button', class:'x', title:'Tirar este item', 'aria-label':'Tirar o item '+(ix+1), onclick:()=>{ PRV.itens.splice(ix,1); render(); }}, '×') : null))));
+  const oidMapa = PRV.m ? obraDaCotacao({obra:PRV.m.obra, empresa:PRV.m.empresa}) : null;
+  const p3 = passo(3, 'O que vai ser comprado',
+    el('label',{class:'pv-mat'}, 'Material ', inpPrv('pv-assunto', PRV.assunto, v=>{ PRV.assunto = v; }, {placeholder:'Ex.: Tubos e conexões de PPR'})),
+    el('div',{class:'rolar'}, el('table',{class:'pv-itens'},
+      el('thead',{}, el('tr',{}, el('th',{},'#'), el('th',{},'Descrição'), el('th',{},'Un'), el('th',{class:'num'},'Qtd'), el('th',{}))), tb)),
+    el('div',{class:'barra'},
+      el('button',{type:'button', class:'btn mini', onclick:()=>{ const n = linhaPrv(); PRV.itens.push(n); render(); const i = document.querySelector('[data-k="pv-d-'+n.k+'"]'); if (i) i.focus(); }}, '+ Item'),
+      pdf, el('button',{type:'button', class:'btn mini', disabled: ocupado ? true : null, onclick:()=>pdf.click()}, 'Ler os itens do PDF do mapa do UAU'),
+      PRV.m ? el('span',{class:'small muted'}, `Itens do mapa nº ${PRV.m.numero} ("${PRV.arq}").`) : el('span',{class:'small muted'}, 'Não tem o mapa? Digite os itens.')),
+    PRV.m && PRV.obra && oidMapa && oidMapa!==PRV.obra ? el('div',{class:'aviso small'}, `Este mapa parece ser da obra ${nomeObra(oidMapa)}. O prévio fica na obra ${nomeObra(PRV.obra)}.`) : null);
+
+  const obs = el('textarea',{class:'cell-in', rows:'2', 'data-k':'pv-obs', style:'resize:vertical', placeholder:'Ex.: entregar no térreo; marca que a obra prefere', 'aria-label':'Observação',
+    oninput:e=>{ PRV.obs = e.target.value; }});
+  obs.value = PRV.obs;
+  const p4 = passo(4, 'Observação (opcional)', obs);
+
+  let estado = null;
+  if (PRV.fase==='lendo' || PRV.fase==='gravando') estado = el('div',{class:'nova-estado', role:'status'}, el('span',{class:'gira', 'aria-hidden':'true'}), PRV.msg || 'Aguarde…');
+  else if (PRV.fase==='erro') estado = el('div',{class:'aviso', role:'alert'}, PRV.msg);
+  return el('section',{class:'painel nova previo-novo', 'aria-label':'Novo orçamento prévio'},
+    el('h3',{}, 'Novo orçamento prévio'),
+    el('p',{class:'small muted', style:'margin:0'}, ehObra()
+      ? 'Peça o preço com antecedência. Compras cota com os fornecedores e você acompanha por aqui. Nada é comprado agora.'
+      : 'Preço pedido com antecedência. Depois de criar, preencha fornecedores e preços no mapa. Nada é aprovado nem comprado agora.'),
+    p1, p2, p3, p4, estado,
+    el('div',{class:'barra'}, el('span',{class:'esp'}),
+      el('button',{type:'button', class:'btn', onclick:()=>{ PRV.aberto = false; render(); }}, 'Fechar'),
+      el('button',{type:'button', class:'btn pri', disabled: ocupado ? true : null, onclick:criarPrevio}, ehObra() ? 'Pedir orçamento prévio' : 'Criar orçamento prévio')));
+}
+/* lê o PDF do mapa do UAU (mesma leitura da Nova cotação) e põe os itens no formulário */
+async function lerMapaPrevio(file){
+  if (!/pdf/i.test(file.type||'') && !/\.pdf$/i.test(file.name||'')){ PRV.fase='erro'; PRV.msg=`"${file.name}" não é PDF.`; render(); return; }
+  PRV.fase='lendo'; PRV.msg='Lendo o mapa…'; render();
+  try {
+    const m = montarMapaUAU(await textoPaginas(await abrirPdf(await file.arrayBuffer())));
+    if (!m || !m.itens || !m.itens.length){ PRV.fase='erro'; PRV.msg=`"${file.name}" não é um mapa de cotação do UAU: não achei os itens. Digite os itens na mão.`; render(); return; }
+    PRV.m = m; PRV.arq = file.name;
+    PRV.itens = m.itens.map(it=>linhaPrv(Object.assign({}, it, {quant: fmtQ(Number(it.quant)||0)})));
+    if (!PRV.assunto.trim()) PRV.assunto = assuntoDosItens(m.itens);
+    PRV.fase=''; PRV.msg=''; render();
+    toast(`${m.itens.length} itens lidos do mapa nº ${m.numero}. Confira e complete.`);
+  } catch(e){ PRV.fase='erro'; PRV.msg=`Não foi possível abrir "${file.name}": ${e.message||e}.`; render(); }
+}
+async function criarPrevio(){
+  if (!pode('previo')){ toast(SEM_ACESSO); return; }
+  const fixa = ehObra() && S.obraId;
+  const oid = fixa ? S.obraId : PRV.obra;
+  if (!oid && (ehObra() || obrasAtivas().length)){ toast('Escolha a obra.'); return; }
+  if (!PRV.comprarEm || !isFinite(Date.parse(PRV.comprarEm))){ toast('Informe quando a obra vai comprar (comprar em).'); const i = document.getElementById('pv-comprar'); if (i) i.focus(); return; }
+  if (PRV.comprarEm < hoje()){ toast('A data de comprar já passou. Escolha uma data a partir de hoje.'); return; }
+  const linhas = PRV.itens.filter(it=>String(it.descricao||'').trim() || String(it.quant||'').trim());
+  if (!linhas.length){ toast('Lance pelo menos um item.'); return; }
+  const itens = {};
+  for (const [ix, it] of linhas.entries()){
+    const desc = String(it.descricao||'').trim(), q = parseNum(String(it.quant||''));
+    if (!desc){ toast(`Falta a descrição do item ${ix+1}.`); return; }
+    if (q==null || Number.isNaN(q) || !(q>0)){ toast(`Falta a quantidade de "${desc}".`); return; }
+    const {k, ...resto} = it;
+    itens[novoId('i')+ix] = Object.assign({}, resto, {ordem:ix+1, insumo:resto.insumo||'', descricao:desc, unid:String(resto.unid||'UN').trim().toUpperCase()||'UN', quant:q});
+  }
+  const m = PRV.m;
+  if (m && m.numero && abrirSeJaExiste(m.numero)){ PRV.aberto = false; return; }
+  PRV.fase='gravando'; PRV.msg='Gravando…'; render();
+  const id = novoId('c'), agora = new Date().toISOString();
+  const forn = {}, precos = {};
+  for (let i=1;i<=3;i++){ const fid=novoId('f')+i; forn[fid]={ordem:i, nome:'', codigo:'', contato:'', pagamento:'', entrega:'', frete:0}; precos[fid]={}; }
+  const n = Object.keys(itens).length;
+  const doc = { numero: m && m.numero ? m.numero : null, data: hoje(), comprador: ehObra() ? '' : ((S.me&&S.me.nome)||''),
+    assunto: PRV.assunto.trim() || assuntoDosItens(Object.values(itens)), empresa: (m && m.empresa) || '', obra: (m && m.obra) || (oid ? nomeObra(oid) : ''),
+    observacoes: PRV.obs.trim(), status:'previo', itens, fornecedores:forn, precos, escolha:{}, aprovacoes:{}, anexos:{},
+    previo: Object.assign({criadoEm:agora, comprarEm:PRV.comprarEm}, quem()),
+    criadoPor:quem().por, criadoEm:agora, atualizadoEm:agora,
+    historico:[Object.assign({em:agora, texto:`Pediu orçamento prévio (comprar em ${fmtData(PRV.comprarEm)}, ${n} ${n===1?'item':'itens'})`+(m ? ` · itens do mapa nº ${m.numero} (${PRV.arq})` : '')}, quem())] };
+  if (oid) doc.obraId = oid;   // a obra do prévio (o banco confere: engenheiro só da obra dele)
+  const {error} = await sb.from('cotacoes').insert({id, doc});
+  if (error){
+    PRV.fase='erro';
+    PRV.msg = (error.code==='42501' || /row-level security/i.test(error.message||'')) && ehObra()
+      ? 'Não foi possível pedir o orçamento prévio: o seu acesso não deixa criar para esta obra (ou falta rodar o arquivo supabase/previo.sql no Supabase).'
+      : msgErro(error);
+    render(); return;
+  }
+  S.docs.set(id, doc); prvReset(); PRV.aberto = false; S.aba = 'previos';
+  location.hash = 'cot-'+id;
+  toast(ehObra() ? 'Orçamento prévio pedido. Compras vai cotar e você acompanha por aqui.' : 'Orçamento prévio criado. Agora preencha os fornecedores e os preços.');
+}
+
+/* ---- detalhe: etapa 0 antes das 8, faixa "ORÇAMENTO PRÉVIO", botões ---- */
+function barraPrevio(d){
+  const k = stKey(d), st = STATUS[k];
+  const sub = k==='previo' ? 'cotando' : k==='previo_ok' ? 'pronto' : 'cancelado';
+  const zero = el('div',{class:'proc proc-previo'+(k==='previo_cancelado' ? '' : ' agora')},
+    el('div',{class:'proc-tit'}, 'Etapa 0 · Orçamento prévio'),
+    el('ol',{class:'etapas'}, el('li',{class: k==='previo_ok' ? 'feita' : 'atual'},
+      el('span',{class:'n'}, k==='previo_ok' ? '✓' : '0'), el('span',{}, 'Prévio', el('span',{class:'small'}, ' · '+sub)))));
+  let n = 0;
+  const cinza = PROCESSOS.map((pr, gi)=>el('div',{class:'proc cinza', 'aria-disabled':'true', title:'Começa em "Comprar agora"'},
+    el('div',{class:'proc-tit'}, `Processo ${gi+1} · ${pr.nome}`),
+    el('ol',{class:'etapas'}, pr.etapas.map(t=>{ n++; return el('li',{}, el('span',{class:'n'}, String(n)), el('span',{}, t)); }))));
+  const vez = k==='previo' && (ehCompras() || ehDev());
+  return el('section',{class:'andamento', 'aria-label':'Andamento: orçamento prévio'},
+    el('div',{class:'procs'}, zero, cinza),
+    el('p',{class:'agora'+(vez ? ' sua-vez' : '')}, el('b',{}, vez ? 'Sua vez: ' : 'Agora: '), st.agora,
+      k!=='previo_cancelado' ? el('span',{class:'muted'}, ' As etapas 1 a 8 começam quando Compras clicar em "Comprar agora".') : null));
+}
+function acoesPrevio(id, d, M, edit){
+  if (!pode('montar')) return [];
+  const k = stKey(d), b = [];
+  const abre = tipo => ()=>{ const ja = S.previoAcao && S.previoAcao.id===id && S.previoAcao.tipo===tipo;
+    S.previoAcao = ja ? null : {id, tipo, txt:''}; render();
+    if (!ja) setTimeout(()=>{ const s = document.getElementById(tipo==='cancelar' ? 'pv-motivo' : 'pv-comprar-agora'); if (s){ s.scrollIntoView({block:'nearest'}); s.focus(); } }); };
+  if (k==='previo'){
+    b.push(el('button',{class:'btn', onclick:()=>{ S.editando=!S.editando; S.colarAberto=false; render(); }}, edit ? 'Concluir edição' : 'Editar preços e itens'));
+    b.push(el('button',{class:'btn ok', title:'Os preços estão prontos. Fica esperando a data de comprar.', onclick:()=>previoPronto(id, d, M)}, 'Prévio pronto'));
+  }
+  if (k==='previo_ok') b.push(el('button',{class:'btn', title:'Volta para "Prévio: cotando" para mudar preços', onclick:()=>mudarEtapa(id, 'previo', 'Voltou a cotar o orçamento prévio')}, 'Voltar a cotar'));
+  if (k==='previo' || k==='previo_ok'){
+    b.push(el('button',{class:'btn perigo', onclick:abre('cancelar')}, 'Cancelar prévio'));
+    b.push(el('button',{class:'btn pri', title:'Leva esta cotação para a etapa 1 e segue o caminho normal', onclick:abre('comprar')}, 'Comprar agora'));
+  }
+  if (k==='previo_cancelado') b.push(el('button',{class:'btn', onclick:()=>mudarEtapa(id, 'previo', 'Reabriu o orçamento prévio')}, 'Reabrir prévio'));
+  return b;
+}
+function previoPronto(id, d, M){
+  const nF = M.forns.filter(f=>M.porForn[f.id].cot>0).length;
+  if (!nF){ toast('Lance o preço de pelo menos um fornecedor antes.'); return; }
+  S.editando = false;
+  mudarEtapa(id, 'previo_ok', `Prévio pronto: preços de ${nF} ${nF===1?'fornecedor':'fornecedores'}`);
+}
+function comprarAgora(id, d){
+  const pv = objPrevio(d);
+  S.previoAcao = null; S.editando = false;
+  const txt = `Veio do orçamento prévio de ${dataPrevio(pv.criadoEm) || '—'}` + (pv.comprarEm ? ` (comprar em ${fmtData(pv.comprarEm)})` : '') + '. Começou a cotação de verdade, na etapa 1.';
+  return mudarEtapa(id, 'cotando', txt).then(()=>{
+    const n = S.docs.get(id);
+    if (n && stKey(n)==='cotando') toast('Agora é uma cotação normal, na etapa 1. Lance os preços de agora: o preço do prévio aparece como "antes".');
+  });
+}
+/* faixa do prévio + caixa de cancelar ou de comprar agora */
+function avisosPrevio(id, d, M){
+  const k = stKey(d), pv = objPrevio(d), pz = prazoPrevio(pv.comprarEm), ativo = k!=='previo_cancelado';
+  const cn = pv.cancelamento && typeof pv.cancelamento==='object' ? pv.cancelamento : null;
+  const txt = k==='previo' ? 'Compras está pedindo preço aos fornecedores. Os preços são só referência: nada é aprovado nem comprado agora.'
+    : k==='previo_ok' ? 'Preços prontos. Na hora de comprar, Compras clica em "Comprar agora" e esta mesma cotação segue para a etapa 1.'
+    : 'Este orçamento prévio foi cancelado' + (cn ? ` por ${cn.porNome||'alguém da equipe'} em ${fmtDH(cn.em)}` : '') + '.';
+  const out = [el('section',{class:'previo-faixa'+(ativo && pz && pz.perto ? ' perto' : '')+(ativo ? '' : ' cancelado'), role:'note', 'aria-label':'Orçamento prévio'},
+    el('div',{class:'pf-tit'}, el('span',{}, 'ORÇAMENTO PRÉVIO · comprar em ', el('b',{}, pv.comprarEm ? dataPrevio(pv.comprarEm) : '—')), ativo ? chipPrazo(pz) : null),
+    el('div',{class:'small'}, (pv.porNome ? 'Pedido por '+pv.porNome : 'Pedido') + (pv.criadoEm ? ' em '+fmtData(pv.criadoEm) : '') + '. ' + txt),
+    cn && cn.motivo ? el('div',{class:'small'}, el('b',{}, 'Motivo: '), el('span',{style:'white-space:pre-wrap'}, cn.motivo)) : null,
+    ativo && pode('montar') ? el('label',{class:'small pf-data'}, 'Mudar a data de comprar: ',
+      campoTxt(pv.comprarEm||'', v=>{ if (!v){ toast('A data de comprar não pode ficar vazia.'); render(); return; } salvar(id, {previo:{comprarEm:v}}, `Mudou a data de comprar para ${fmtData(v)}`); },
+        {k:'pv-data-'+id, type:'date', ph:'Comprar em'})) : null)];
+  const A = S.previoAcao && S.previoAcao.id===id && ativo && pode('montar') ? S.previoAcao : null;
+  if (A && A.tipo==='cancelar'){
+    const t = el('textarea',{id:'pv-motivo', class:'cell-in', rows:'2', 'data-k':'pv-motivo', style:'resize:vertical', placeholder:'Ex.: a obra mudou o projeto', 'aria-label':'Motivo do cancelamento',
+      oninput:e=>{ A.txt = e.target.value; }});
+    t.value = A.txt || '';
+    out.push(el('section',{class:'painel devolver'},
+      el('h3',{}, 'Cancelar o orçamento prévio'),
+      el('p',{class:'small muted', style:'margin:0 0 8px'}, 'Ele sai da lista de orçamentos prévios, mas fica guardado e dá para reabrir. Escreva o motivo.'),
+      t,
+      el('div',{class:'barra', style:'margin-top:8px'},
+        el('button',{class:'btn perigo', onclick:()=>{ const m = t.value.trim(); if (!m){ toast('Escreva o motivo.'); t.focus(); return; }
+          S.previoAcao = null; S.editando = false; mudarEtapa(id, 'previo_cancelado', 'Cancelou o orçamento prévio: '+m, {motivo:m}); }}, 'Cancelar o prévio'),
+        el('button',{class:'btn', onclick:()=>{ S.previoAcao = null; render(); }}, 'Voltar'))));
+  }
+  if (A && A.tipo==='comprar'){
+    const temPreco = M.forns.some(f=>M.porForn[f.id].cot>0);
+    out.push(el('section',{class:'painel previo-comprar', id:'pv-comprar-agora', tabindex:'-1'},
+      el('h3',{}, 'Comprar agora'),
+      el('ul',{class:'notas small'},
+        el('li',{}, 'Esta mesma cotação vai para a etapa 1 (Montando a cotação) e segue o caminho normal: aprovação, ordem de compra, pedido e chegada.'),
+        temPreco ? el('li',{}, 'Os preços do prévio ficam guardados em cada fornecedor e aparecem como "antes" no mapa. Os campos de preço ficam vazios para lançar o preço de agora.') : null,
+        el('li',{}, 'O histórico, os itens e os fornecedores continuam.'),
+        !d.numero ? el('li',{}, 'Quando o mapa do UAU chegar, use "Recarregar mapa de cotação" para trazer o nº e os itens do UAU.') : null),
+      el('div',{class:'barra', style:'margin-top:8px'}, el('span',{class:'esp'}),
+        el('button',{class:'btn', onclick:()=>{ S.previoAcao = null; render(); }}, 'Voltar'),
+        el('button',{class:'btn pri', onclick:()=>comprarAgora(id, d)}, 'Sim, comprar agora'))));
+  }
+  return out;
+}
+/* a obra que pediu vê os itens (sem preço nem fornecedor) */
+function painelItensPrevio(d, M){
+  const tb = el('tbody', {}, M.itens.map((it, ix)=>el('tr',{},
+    el('td',{class:'idx'}, ix+1), el('td',{}, it.insumo||''), el('td',{class:'desc'}, it.descricao||'—'),
+    el('td',{style:'text-align:center'}, it.unid||''), el('td',{class:'num'}, fmtQ(it.quant)))));
+  return el('section',{class:'painel'},
+    el('h3',{}, 'Itens pedidos'),
+    el('p',{class:'small muted', style:'margin:4px 0 8px'}, 'Compras pede o preço aos fornecedores. Quando chegar a hora de comprar, a cotação segue o caminho normal e você acompanha a chegada por aqui.'),
+    el('div',{class:'rolar'}, el('table',{class:'pv-itens'},
+      el('thead',{}, el('tr',{}, el('th',{},'#'), el('th',{},'Insumo'), el('th',{},'Descrição'), el('th',{style:'text-align:center'},'Un'), el('th',{class:'num'},'Qtd'))), tb)));
+}
+window.addEventListener('hashchange', ()=>{ if (S.previoAcao){ S.previoAcao = null; agendar(); } });
+prvReset();
+
 /* ---------- EQUIPE E OBRAS (só dev): obras cadastradas e quem tem qual papel ----------
    O login (usuário e senha) continua sendo criado no painel do Supabase; aqui só se dá o papel.
    Tudo grava por funções do banco que conferem papel = dev (equipe.sql e obras.sql). */
@@ -976,11 +1312,12 @@ function viewDetalhe(id){
   const M = modelo(d);
   if (!daMinhaObra(d)) return [voltar, el('div',{class:'painel vazio'}, 'Esta cotação é de outra obra.')];
   const k = stKey(d), st = STATUS[k];
-  const edit = S.editando && k==='cotando' && pode('montar');
+  const edit = S.editando && (k==='cotando' || k==='previo') && pode('montar');   // prévio: Compras preenche no mesmo mapa
   const visaoObra = !pode('precos');      // engenheiro/almoxarife: sem mapa de preços
   const out = [voltar];
 
   const acoes = el('div',{class:'acoes'});
+  if (ehPrevio(d)) acoes.append(...acoesPrevio(id, d, M, edit));
   if (pode('montar')){
     if (k==='cotando'){
       acoes.append(el('button',{class:'btn', onclick:()=>{S.editando=!S.editando; S.colarAberto=false; render();}}, edit?'Concluir edição':'Editar preços e itens'));
@@ -1014,23 +1351,29 @@ function viewDetalhe(id){
     if (d.comprador) meta.append(el('span',{},'Comprador(a) ', el('b',{},d.comprador)));
     if (d.empresa) meta.append(el('span',{}, el('b',{},d.empresa)));
     if (d.obra) meta.append(el('span',{},'Obra ', el('b',{},d.obra)));
+    const mp = metaPrevio(d); if (mp) meta.append(mp);   // "Começou como orçamento prévio em dd/mm"
   }
   out.push(el('section',{class:'cab'},
     el('div',{class:'titulo'},
-      el('div',{class:'linha'}, el('h2',{}, `Cotação nº ${d.numero}`), chipSituacao(d, M)),
+      el('div',{class:'linha'}, el('h2',{}, tituloCot(d)), chipSituacao(d, M)),
       !edit && d.assunto ? el('div',{style:'font-weight:500'}, d.assunto) : null,
       meta),
     acoes));
 
+  const [faixaPv, ...caixasPv] = ehPrevio(d) ? avisosPrevio(id, d, M) : [];   // prévio: faixa "ORÇAMENTO PRÉVIO · comprar em" antes das etapas; caixas de cancelar e comprar agora depois
+  if (faixaPv) out.push(faixaPv);
   out.push(el('div',{class:'etapas-linha'}, barraEtapas(d, M), barraRecarregar(id, d, M)), ...painelRevMapa(id, d, M));   // revisão do mapa: botões à direita das etapas + conferência
   const av = avisoAcesso(); if (av) out.push(av);
+  out.push(...caixasPv);
   const dev = devolucaoAtiva(d);
   if (dev) out.push(el('div',{class:'aviso ruim-aviso'}, el('b',{}, (k==='cotando' ? 'Cotação devolvida' : 'OC devolvida')+' pela diretoria'),
     ` (${dev.porNome||'diretoria'}, ${fmtDH(dev.em)}): `, el('span',{style:'white-space:pre-wrap'}, dev.motivo||'')));
   if (S.devolver && S.devolver.id===id && pode('aprovar') && (k==='aprovacao' || k==='oc_aprovacao')) out.push(caixaDevolver(id, k==='oc_aprovacao'));
 
   const fase3 = ['pedido','entrega','concluida'].includes(k);
-  if (visaoObra){
+  if (visaoObra && ehPrevio(d)){
+    out.push(painelItensPrevio(d, M));   // a obra que pediu só olha os itens (sem preço)
+  } else if (visaoObra){
     out.push(painelEntrega(id,d,M));
     out.push(el('div',{class:'grade'}, painelAprovacao(id,d,M), painelOC(id,d,M)));
   } else {
@@ -1038,12 +1381,12 @@ function viewDetalhe(id){
     pedirConvites(id);
     out.push(folhaMapa(id,d,M,edit));
     if (S.leitura && S.leitura.id===id) out.push(painelLeitura(id,d,M));
-    out.push(el('div',{class:'grade'}, painelResumo(d,M), painelAprovacao(id,d,M), st.feitas>=3 ? painelOC(id,d,M) : null,
+    out.push(el('div',{class:'grade'}, painelResumo(d,M), ehPrevio(d) ? null : painelAprovacao(id,d,M), st.feitas>=3 ? painelOC(id,d,M) : null,
       k==='cotando' && podeMexer() ? painelLinks(id,d,M) : null));
   }
 
   const obs = el('section',{class:'painel'}, el('h3',{},'Observações'));
-  if (k==='cotando' && pode('montar')) obs.append(campoArea(d.observacoes||'', v=>salvar(id,{observacoes:v}), 'h-obs'));
+  if ((k==='cotando' || k==='previo') && pode('montar')) obs.append(campoArea(d.observacoes||'', v=>salvar(id,{observacoes:v}), 'h-obs'));
   else obs.append(el('p',{style:'margin:0;white-space:pre-wrap'}, d.observacoes || el('span',{class:'muted'},'Sem observações.')));
   const hist = Array.isArray(d.historico) ? d.historico.slice().reverse() : [];
   out.push(el('div',{class:'grade'}, obs,
@@ -1052,7 +1395,7 @@ function viewDetalhe(id){
       el('ul',{class:'hist', style:'margin-top:10px'}, hist.map(h=>el('li',{}, el('time',{}, fmtDH(h.em)), el('span',{}, (h.porNome||'Alguém da equipe')+': '+h.texto))))))));
 
   if (podeMexer()) out.push(S.confirmarExcluir
-    ? el('div',{class:'confirma'}, el('span',{},`Apagar a cotação nº ${d.numero} de vez, com os PDFs anexados?`),
+    ? el('div',{class:'confirma'}, el('span',{},`Apagar ${ehPrevio(d) ? 'este orçamento prévio' : d.numero ? `a cotação nº ${d.numero}` : 'esta cotação'} de vez, com os PDFs anexados?`),
         el('button',{class:'btn perigo', onclick:()=>excluir(id)},'Sim, apagar'),
         el('button',{class:'btn', onclick:()=>{S.confirmarExcluir=false; render();}},'Cancelar'))
     : el('div',{}, el('button',{class:'link', style:'color:var(--bad)', onclick:()=>{S.confirmarExcluir=true; render();}}, 'Excluir esta cotação')));
@@ -1252,7 +1595,7 @@ function mapaCartoes(id,d,M,podeEscolher){
 }
 
 /* ---- "+" do mapa: carregar o orçamento do fornecedor direto na coluna dele e abrir coluna para mais um fornecedor ---- */
-const aceitaFornecedor = d => d.status==='cotando' && pode('montar');   // único lugar que diz se o mapa ainda aceita fornecedor/orçamento novo
+const aceitaFornecedor = d => (d.status==='cotando' || d.status==='previo') && pode('montar');   // único lugar que diz se o mapa ainda aceita fornecedor/orçamento novo
 const ACEITA_ORC = 'application/pdf,image/*';
 /* coluna nova vazia ("Fornecedor N"); devolve o id dela */
 async function novaColunaFornecedor(id, forns, log){
@@ -1314,7 +1657,7 @@ const dataCurta = iso => { const s = fmtData(iso); return s ? s.slice(0,5) : '';
 /* selo "Rev. 2 · 10/12" embaixo do nome do fornecedor */
 function seloRevisao(f){
   const r = ultimaRevisao(f); if (!r) return null;
-  return el('div',{class:'cod rev-selo', title:[r.arquivo ? 'Arquivo: '+r.arquivo : '', r.porNome ? 'gravada por '+r.porNome : ''].filter(Boolean).join(' · ') || null},
+  return el('div',{class:'cod rev-selo', title:[r.previo ? 'Preços do orçamento prévio' : r.arquivo ? 'Arquivo: '+r.arquivo : '', r.porNome ? 'gravada por '+r.porNome : ''].filter(Boolean).join(' · ') || null},
     `Rev. ${r.n}`+(r.em ? ' · '+dataCurta(r.em) : ''));
 }
 /* "antes 28,0773" na célula cujo preço mudou na última revisão (verde se baixou, vermelho se subiu) */
@@ -1322,7 +1665,7 @@ function antesNaCelula(f, iid, p){
   const r = ultimaRevisao(f);
   if (!r || !r.antes || typeof r.antes!=='object' || !Object.prototype.hasOwnProperty.call(r.antes, iid)) return null;
   const a = numOuNada(r.antes[iid]); if (a===p) return null;
-  return el('span',{class:'antes'+(a==null||p==null ? '' : p<a ? ' baixou' : ' subiu'), title:`Antes da revisão ${r.n}`}, 'antes '+(a==null ? 'não cotava' : fmtU(a)));
+  return el('span',{class:'antes'+(a==null||p==null ? '' : p<a ? ' baixou' : ' subiu'), title: r.previo ? 'Preço do orçamento prévio' : `Antes da revisão ${r.n}`}, 'antes '+(a==null ? 'não cotava' : fmtU(a)));
 }
 /* nome do fornecedor no cabeçalho, com o "+" (só enquanto aceita) e o 📎 dos arquivos já recebidos (sempre que houver) */
 function nomeComCarregar(id, d, f, nome, comMais){
@@ -1743,6 +2086,7 @@ function suaVez(d){
   return (q==='compras' && (ehCompras() || ehDev())) || (q==='diretoria' && pode('aprovar')) || (q==='obra' && pode('confirmar', d));
 }
 function barraEtapas(d, M){
+  if (ehPrevio(d)) return barraPrevio(d);   // etapa 0 antes das 8
   const k = stKey(d), st = STATUS[k];
   let n = 0;
   const grupos = PROCESSOS.map((pr, gi)=>{
@@ -2449,7 +2793,7 @@ async function tirarAnexo(id,f,a){
 /* ---------- Recarregar: revisão do mapa de cotação (PDF novo do UAU) e orçamento do fornecedor ---------- */
 
 /* Os botões de recarregar só aparecem com a cotação em montagem. */
-function aceitaRevisao(d){ return !!d && d.status==='cotando' && pode('montar'); }
+function aceitaRevisao(d){ return !!d && (d.status==='cotando' || d.status==='previo') && pode('montar'); }
 /* Docs antigos não têm mapaRev / mapaRevisoes: tudo lê com tolerância. */
 function revisoesMapa(d){ return Array.isArray(d && d.mapaRevisoes) ? d.mapaRevisoes.filter(r=>r && typeof r==='object') : []; }
 function ultRevMapa(d){ const rs = revisoesMapa(d); return rs.length ? rs[rs.length-1] : null; }
@@ -2491,7 +2835,7 @@ async function lerRevMapa(id, file){
     if (!vivo()) return;
     if (!m){ Object.assign(S.revMapa, {fase:'erro', msg:'Este PDF não é um "Mapa de Cotação" do UAU: não achei os itens. Nada foi mudado.'}); render(); return; }
     const d = S.docs.get(id) || {};
-    Object.assign(S.revMapa, {m, fase: m.numero && Number(m.numero)===Number(d.numero) ? 'confere' : 'numero'});
+    Object.assign(S.revMapa, {m, fase: m.numero && (Number(m.numero)===Number(d.numero) || !Number(d.numero)) ? 'confere' : 'numero'});
     render();
   } catch(e){ if (vivo()){ Object.assign(S.revMapa, {fase:'erro', msg:'Não foi possível ler o PDF: '+(e.message||e)+'. Nada foi mudado.'}); render(); } }
 }
@@ -2530,6 +2874,7 @@ function difMapa(d, m){
   }
   const cab = [];
   for (const [campo, rot] of CAB_REV){ const v = txtLimpo(m[campo]); if (v && v!==txtLimpo(d[campo])) cab.push({campo, rot, de:d[campo]||'', para:v}); }
+  if (!Number(d.numero) && Number(m.numero)) cab.push({campo:'numero', rot:'Nº do mapa', de:'', para:String(m.numero)});   // veio do orçamento prévio sem nº: fica o do UAU
   return {linhas, vazios, cab, novos, saem, quant, desc, unid, iguais: linhas.filter(l=>l.tipo==='igual').length,
     igual: !novos && !saem && !quant && !desc && !unid && !cab.length};
 }
@@ -2652,7 +2997,7 @@ async function gravarRevMapa(id){
   }
   for (const v of D.vazios) itens[v] = null;
   const patch = {itens, mapaRev:n};
-  for (const c of D.cab){ patch[c.campo] = c.para; rec.outros.push({campo:c.campo, rot:c.rot, de:c.de, para:c.para}); }
+  for (const c of D.cab){ patch[c.campo] = c.campo==='numero' ? Number(c.para) : c.para; rec.outros.push({campo:c.campo, rot:c.rot, de:c.de, para:c.para}); }
   const reg = Object.assign({n, em:new Date().toISOString()}, quem(), {arquivo:R.arquivo, pdf},
     R.m.numero && Number(R.m.numero)!==Number(d.numero) ? {numeroPdf:R.m.numero} : null,
     rec, {itensAntes: D.linhas.filter(l=>l.a).length, itensDepois: R.m.itens.length});
@@ -2715,7 +3060,7 @@ function baixarPDF(id){
     if (pdf.getNumberOfPages()===1 && pdf.__fim <= 202) break;
   }
   const url = URL.createObjectURL(pdf.output('blob'));
-  const a = el('a',{href:url, download:`Mapa de Cotacao ${d.numero}.pdf`});
+  const a = el('a',{href:url, download:(ehPrevio(d) ? 'Orcamento previo ' : 'Mapa de Cotacao ')+(d.numero || fmtData(d.data).replace(/\//g,'-'))+'.pdf'});
   document.body.append(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(url), 10000);
 }
@@ -2726,7 +3071,7 @@ function montarPDF(d,M,fs){
   const AZUL=[27,42,78], TINTA=[20,29,51], CINZA=[90,101,128], VERDE=[28,119,75], VERDE_F=[220,241,229], FUNDO=[245,247,250], ZR3_F=[234,240,248];
   pdf.setDrawColor(...AZUL); pdf.setLineWidth(0.5); pdf.rect(m,m,17,9);
   pdf.setTextColor(...AZUL); pdf.setFont('helvetica','bold'); pdf.setFontSize(12); pdf.text('ZR3', m+8.5, m+6.3, {align:'center'});
-  pdf.setTextColor(...TINTA); pdf.setFontSize(14); pdf.text(`Mapa de Cotação nº ${d.numero}`, m+21, m+4.8);
+  pdf.setTextColor(...TINTA); pdf.setFontSize(14); pdf.text((ehPrevio(d) ? 'Orçamento prévio' : 'Mapa de Cotação')+(d.numero ? ` nº ${d.numero}` : ''), m+21, m+4.8);
   pdf.setFont('helvetica','normal'); pdf.setFontSize(8); pdf.setTextColor(...CINZA);
   pdf.text([d.assunto, d.empresa, d.obra].filter(Boolean).join('   ·   '), m+21, m+9, {maxWidth:170});
   const st = stDe(d).label;
