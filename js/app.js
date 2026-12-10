@@ -21,7 +21,7 @@ function el(tag, props, ...kids){
 }
 const r2 = n => Math.round((n+Number.EPSILON)*100)/100; /* cada linha arredondada a centavos, como o UAU e os pedidos */
 const fmtR = n => (n==null||isNaN(n)) ? '—' : n.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
-const fmtU = n => (n==null||isNaN(n)) ? '—' : n.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:4});
+const fmtU = n => (n==null||isNaN(n)) ? '—' : n.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});   // tudo com 2 casas na tela; o cálculo usa o valor inteiro
 const fmtQ = n => (n==null||isNaN(n)) ? '—' : n.toLocaleString('pt-BR',{maximumFractionDigits:3});
 const fmtData = iso => iso ? String(iso).slice(0,10).split('-').reverse().join('/') : '';
 const fmtDH = iso => { if(!iso) return ''; const d=new Date(iso); return d.toLocaleDateString('pt-BR')+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}); };
