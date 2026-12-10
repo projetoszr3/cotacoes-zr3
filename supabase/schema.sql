@@ -2,6 +2,12 @@
 -- Cotações ZR3 — banco de dados no Supabase
 -- Cole este arquivo inteiro no "SQL Editor" do projeto e clique em Run.
 -- Pode rodar de novo sem problema: nada é apagado.
+--
+-- ATENÇÃO: este arquivo tira as regras antigas (todo login podia tudo) e quem
+-- põe as novas é o equipe.sql. Rodado sozinho, o site fica sem acesso às
+-- cotações até rodar o equipe.sql. Rode sempre os dois juntos, na mesma vez:
+-- schema.sql, equipe.sql e obras.sql, um atrás do outro (ou o arquivo único
+-- de instalação que junta os três, se você tiver um).
 -- =====================================================================
 
 -- 1) Tabela das cotações -------------------------------------------------

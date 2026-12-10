@@ -418,3 +418,15 @@ a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center}
 .rev-mapa tr.rv-mudou td{background:var(--warn-soft)}
 .rev-mapa tr.rv-mudou .rv-tag{color:var(--warn)}
 .rev-mapa s.de{color:var(--muted);margin-right:2px}
+
+/* ---- Equipe e obras (só dev) ---- */
+.equipe-adm{display:grid;gap:14px}
+.adm-bloco{display:grid;gap:8px}
+.adm-bloco h4{margin:0;font-family:var(--font-head);font-size:14px}
+.lista.adm tbody tr{cursor:default}
+.lista.adm td{vertical-align:middle;padding:6px 8px}
+.lista.adm tr.desativada td{color:var(--muted)}
+.lista.adm select.cell-in,.adm-campos select.cell-in{min-width:130px}
+.adm-novo{display:grid;gap:8px;border:1px dashed var(--line-strong);border-radius:6px;padding:10px 12px;background:var(--surface-2)}
+.adm-campos{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.adm-campos .cell-in{flex:1 1 150px;background:var(--surface);border-color:var(--line-strong)}
