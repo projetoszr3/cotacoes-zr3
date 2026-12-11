@@ -33,11 +33,24 @@ function lerAviso(dados){
     badge: d.badge != null && isFinite(n) && n >= 0 ? Math.floor(n) : null,
   };
 }
-/* número no ícone do app (Android, iPhone pelo atalho, Windows/Mac instalado) */
+/* número no ícone do app (Android, iPhone pelo atalho, Windows/Mac instalado):
+   quantos avisos chegaram desde a última vez que o app foi aberto, como no WhatsApp.
+   A conta fica guardada no cache do próprio app; o js/app.js zera ao abrir. */
+const CHAVE_NAO_ABERTOS = './__nao-abertos';
 function numeroNoIcone(n){
   const nav = self.navigator;
   if (n == null || !nav || typeof nav.setAppBadge !== 'function') return Promise.resolve();
   return (n > 0 ? nav.setAppBadge(n) : nav.clearAppBadge()).catch(() => {});
+}
+async function somarNaoAberto(){
+  try {
+    const abertas = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+    if (abertas.some(c => c.visibilityState === 'visible')) return;   // a pessoa está com o app na tela
+    const c = await caches.open(CACHE), r = await c.match(CHAVE_NAO_ABERTOS);
+    const n = (r ? (parseInt(await r.text(), 10) || 0) : 0) + 1;
+    await c.put(CHAVE_NAO_ABERTOS, new Response(String(n)));
+    await numeroNoIcone(n);
+  } catch (_) {}
 }
 self.addEventListener('push', e => {
   const a = lerAviso(e.data);
@@ -47,7 +60,7 @@ self.addEventListener('push', e => {
       icon: 'icones/icone-192.png', badge: 'icones/badge-96.png',
       data: {url: a.url},
     }),
-    numeroNoIcone(a.badge),
+    somarNaoAberto(),
   ]));
 });
 /* tocar no aviso: abre o site na cotação (ou traz para a frente a janela que já está aberta) */

@@ -292,7 +292,7 @@ async function ligarAvisos(){
     if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:chaveVapidBytes()});
     await guardarInscricao(sub);
     marcarDonoAvisos(S.me && S.me.id);
-    S.push = {estado:'ligado'}; S.pushAjuda = false; ultimoNumero = null;
+    S.push = {estado:'ligado'}; S.pushAjuda = false;
     toast('Avisos ligados neste aparelho.');
   } catch(e){ S.push = {estado:'desligado'}; toast(msgAvisos(e)); }
   render();
@@ -348,15 +348,17 @@ function pendentesParaMim(){
   }
   return n;
 }
-let ultimoNumero = null;
-function atualizarNumeroIcone(){
-  if (typeof navigator.setAppBadge!=='function') return;
-  if (S.me && (!S.loaded || S.papel===undefined)) return;   // ainda carregando: não mexe
-  const n = S.me ? pendentesParaMim() : 0;
-  if (n===ultimoNumero) return;
-  ultimoNumero = n;
-  (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(()=>{});
+/* número no ícone = avisos não abertos (o sw.js soma a cada aviso). Abrir o app zera. */
+let iconeZerado = false;
+function zerarNumeroIcone(){
+  if (typeof navigator.clearAppBadge==='function') navigator.clearAppBadge().catch(()=>{});
+  if (window.caches) caches.open('cotacoes-zr3-v3').then(c=>c.put('./__nao-abertos', new Response('0'))).catch(()=>{});
 }
+function atualizarNumeroIcone(){
+  if (iconeZerado || document.visibilityState!=='visible') return;
+  iconeZerado = true; zerarNumeroIcone();
+}
+document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState==='visible') zerarNumeroIcone(); });
 /* tocar no aviso com o site já aberto: o sw.js pede para abrir a cotação */
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e=>{
   const m = e.data || {};
