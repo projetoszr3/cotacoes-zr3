@@ -2315,6 +2315,9 @@ function passoBonito(x){ const p = 10**Math.floor(Math.log10(x)), f = x/p; retur
 const fmtEixo = v => v.toLocaleString('pt-BR', {minimumFractionDigits: v>=100?0:2, maximumFractionDigits: v>=100?0:2});
 const mesAno = t => { const d = new Date(t*86400000); return String(d.getUTCMonth()+1).padStart(2,'0')+'/'+String(d.getUTCFullYear()).slice(2); };
 const obraCurta = s => String(s||'').replace(/\s*-\s*OBRA\b.*$/i,'').trim();
+/* mediana das compras válidas dos últimos 12 meses; sem compra nesse período, de todas */
+function mediana12(ok){ const hoje = Math.floor(Date.now()/86400000), rec = ok.filter(c=>{ const t = diasDe(c.data); return t!=null && hoje-t <= 365; });
+  return rec.length ? {v: mediana(rec.map(c=>c.preco)), rot:'mediana 12 meses', n: rec.length} : {v: mediana(ok.map(c=>c.preco)), rot:'mediana (todas, nenhuma em 12 meses)', n: ok.length}; }
 function graficoPrecos(cs, r){
   const pts = cs.filter(c=>diasDe(c.data)!=null).map(c=>Object.assign({t:diasDe(c.data)}, c)).sort((a,b)=>a.t-b.t);
   const ok = pts.filter(p=>!p.fora);
@@ -2331,9 +2334,9 @@ function graficoPrecos(cs, r){
       sv('text',{x:L-6, y:(Y(v)+3.5).toFixed(1), 'text-anchor':'end', class:'gp-eixo'}, fmtEixo(v)));
   for (let i=0; i<4; i++){ const t = t0+(t1-t0)*i/3;
     g.push(sv('text',{x:X(t).toFixed(1), y:H-6, 'text-anchor': i===0?'start':i===3?'end':'middle', class:'gp-eixo'}, mesAno(t))); }
-  const med = mediana(ok.map(p=>p.preco));
+  const M = mediana12(ok), med = M.v;
   g.push(sv('line',{x1:L, x2:W-R, y1:Y(med).toFixed(1), y2:Y(med).toFixed(1), class:'gp-med'}),
-    sv('text',{x:W-R, y:(Y(med)-4).toFixed(1), 'text-anchor':'end', class:'gp-med-t'}, 'mediana '+fmtR(med)));
+    sv('text',{x:W-R, y:(Y(med)-4).toFixed(1), 'text-anchor':'end', class:'gp-med-t'}, M.rot.split(' (')[0]+' '+fmtR(med)));
   const linha = ok.map((p,i)=>(i?'L':'M')+X(p.t).toFixed(1)+' '+Y(p.preco).toFixed(1)).join(' ');
   g.push(sv('path',{d: linha+` L${X(ok[ok.length-1].t).toFixed(1)} ${H-B} L${X(ok[0].t).toFixed(1)} ${H-B} Z`, class:'gp-area'}),
     sv('path',{d:linha, class:'gp-linha'}));
@@ -2351,13 +2354,14 @@ function graficoPrecos(cs, r){
 }
 function conteudoGraf(it, r){
   const g = r.grupo, cs = g.compras, ok = cs.filter(c=>!c.fora), precos = ok.map(c=>c.preco);
-  const med = mediana(precos);
+  const M = mediana12(ok), med = M.v;
   const MAX = 10;
   return [
     el('div',{class:'gp-tit'}, `Compras no UAU · ${icChave(it.insumo)} · em ${g.unid||'—'}`),
+    it.descricao ? el('div',{class:'gp-nome'}, it.descricao) : null,
     el('div',{class:'gp-res'}, [`${g.nTotal} compra${g.nTotal>1?'s':''}`,
       g.nFora ? `${g.nFora} fora da curva` : null,
-      med!=null ? `mediana R$ ${fmtU(med)}` : null,
+      med!=null ? `${M.rot} R$ ${fmtU(med)}` : null,
       precos.length>1 ? `de R$ ${fmtU(Math.min(...precos))} a R$ ${fmtU(Math.max(...precos))}` : null].filter(Boolean).join(' · ')),
     graficoPrecos(cs, r),
     el('table',{class:'gp-lista'}, el('tbody',{}, cs.slice(0,MAX).map(c=>el('tr',{class:c.fora?'fora':null},
