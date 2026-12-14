@@ -124,21 +124,21 @@ console.log('\n== pastas no padrão novo');
   const du = drive.achar(drive.raizId, 'P13 - Dualité');
   ok(du.length === 1, 'pasta da obra "P13 - Dualité" criada uma vez só (' + du.length + ')');
   const c2 = drive.achar(du[0].id, '02 Cotações');
-  const pc = c2.length === 1 ? drive.achar(c2[0].id, 'P13-COT-030 - Joelho, tubo e curva') : [];
-  ok(c2.length === 1 && pc.length === 1 && drive.filhos(pc[0].id).length === 5, '"02 Cotações/P13-COT-030 - Joelho, tubo e curva" criada uma vez, com os 5 arquivos');
+  const fc = c2.length === 1 ? drive.filhos(c2[0].id) : [];
+  ok(c2.length === 1 && fc.length === 5 && fc.every(a => a.mimeType !== drive.PASTA && /^P13-COT-030 - ORC - F\d/.test(a.name)), 'os 5 orçamentos direto em "02 Cotações" (sem subpasta da cotação)');
   ok(rs[0].d.nome === 'P13-COT-030 - ORC - F1 - rev0 - 2026-12-10.pdf' && rs[0].d.tipo === 'orcamento', 'nome do orçamento → ' + rs[0].d.nome);
   // de novo com outra instância da função (sem cache): acha pela marca, não cria outra
   const m2 = montar({}, { drive, obras });
   const j2 = await m2.chamar('tk-dev', 'listar', { q: { obra: 'dualite', pasta: 'cotacao', dados: cot30 } });
-  ok(j2.d.arquivos.length === 5 && drive.achar(drive.raizId, 'P13 - Dualité').length === 1 && j2.d.pasta.caminho === 'P13 - Dualité / 02 Cotações / P13-COT-030 - Joelho, tubo e curva',
-    'outra instância: acha a mesma pasta da cotação, lista os 5 → ' + j2.d.pasta.caminho);
+  ok(j2.d.arquivos.length === 5 && drive.achar(drive.raizId, 'P13 - Dualité').length === 1 && j2.d.pasta.caminho === 'P13 - Dualité / 02 Cotações',
+    'outra instância: lista os 5 da cotação em "02 Cotações" → ' + j2.d.pasta.caminho);
   // assunto mudou na cotação: a pasta é achada pelo nº (não cria outra)
   const j3 = await m2.chamar('tk-dev', 'listar', { q: { obra: 'dualite', pasta: 'cotacao', dados: { numero: 30, assunto: 'Outro assunto' } } });
-  ok(j3.d.arquivos.length === 5 && drive.filhos(c2[0].id).length === 1, 'assunto mudou: a pasta da cotação 30 continua sendo achada (pela marca)');
+  ok(j3.d.arquivos.length === 5 && drive.filhos(c2[0].id).length === 5, 'assunto mudou: continua listando os 5 (pela marca), sem criar pasta');
   // pasta da obra feita à mão (sem código, minúscula): é usada, não duplica; obra sem código
   const mao = drive.criar('artus', drive.raizId, { pasta: true });
   const e1 = await chamar('tk-compras', 'enviar', { q: { obra: 'artus', tipo: 'oc', dados: { numero: 7, oc: '55', fornecedor: 'FORNECEDOR B', cot: 'c7' } }, corpo: pdf('oc') });
-  ok(e1.st === 200 && caminho(drive, e1.d.id) === 'artus/02 Cotações/COT-007/COT-007 - OC-55 - FORNECEDOR B.pdf', 'obra sem código: pasta feita à mão aproveitada, "COT-007 - …" → ' + caminho(drive, e1.d.id));
+  ok(e1.st === 200 && caminho(drive, e1.d.id) === 'artus/02 Cotações/COT-007 - OC-55 - FORNECEDOR B.pdf', 'obra sem código: pasta feita à mão aproveitada, "COT-007 - …" → ' + caminho(drive, e1.d.id));
   ok(drive.arqs.get(mao.id).appProperties.zr3 === 'obra:artus' && drive.filhos(drive.raizId).filter(a => /artus/i.test(a.name)).length === 1, 'e ganha a marca, sem duplicar');
   drive.arqs.get(mao.id).name = 'Residencial Artus';
   const j4 = await montar({}, { drive, obras }).chamar('tk-dev', 'listar', { q: { obra: 'artus', pasta: 'cotacao', dados: { numero: 7 } } });
@@ -163,10 +163,10 @@ console.log('\n== enviar / listar / baixar');
   const e2 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'mapa', dados: Object.assign({ rev: 0, nomeOriginal: 'outro.pdf' }, C25) }, corpo: pdf('mapa2') });
   ok(e2.d.nome === 'P15-COT-025 - MAPA - rev0 - 2026-12-10 (2).pdf', 'mesmo nome de novo → "(2)"');
   const e3 = await chamar('tk-diretoria', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: Object.assign({ fornecedor: 'FORNECEDOR A', rev: 1, nomeOriginal: 'foto.jpeg' }, C25) }, corpo: new Uint8Array([255, 216, 255, 0]), tipo: 'image/jpeg' });
-  ok(e3.st === 200 && caminho(drive, e3.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-025 - Hidrante/P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-10.jpg' && e3.d.mime === 'image/jpeg',
+  ok(e3.st === 200 && caminho(drive, e3.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-10.jpg' && e3.d.mime === 'image/jpeg',
     'foto do orçamento → ' + caminho(drive, e3.d.id));
   const e4 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'oc', dados: Object.assign({ oc: '4410', fornecedor: 'FORNECEDOR A' }, C25) }, corpo: pdf('oc') });
-  ok(caminho(drive, e4.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-025 - Hidrante/P15-COT-025 - OC-4410 - FORNECEDOR A.pdf', 'OC → ' + e4.d.nome);
+  ok(caminho(drive, e4.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-025 - OC-4410 - FORNECEDOR A.pdf', 'OC → ' + e4.d.nome);
   const e5 = await chamar('tk-eng-g8', 'enviar', { q: { obra: 'g8', tipo: 'nota', dados: Object.assign({ fornecedor: 'FORNECEDOR A', data: '2026-12-20', nomeOriginal: 'IMG_1.png' }, C25) }, corpo: pdf('n'), tipo: 'image/png' });
   ok(e5.st === 200 && e5.d.nome === 'P15-COT-025 - NF - FORNECEDOR A - 2026-12-20.png', 'engenheira da obra grava a NF da obra dela → ' + e5.d.nome);
   const e6 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: Object.assign({ fornecedor: 'FORNECEDOR A', rev: 1, nomeOriginal: 'pag2.jpg' }, C25) }, corpo: pdf('p2'), tipo: 'image/jpeg' });
@@ -254,12 +254,12 @@ console.log('\n== enviar / listar / baixar');
 
   // ---------- soltos em "02 Cotações" e cópias repetidas ----------
   console.log('\n== arquivos soltos em "02 Cotações" e cópias repetidas');
-  const pastaCot = drive.arqs.get(orc).parents[0], pastaCots = drive.arqs.get(pastaCot).parents[0];
+  const pastaCot = drive.arqs.get(orc).parents[0], pastaCots = pastaCot;
   const sA = drive.criar('Cot-1234-Fornecedor.pdf', pastaCots, { bytes: '%PDF orçamento A' });
   const sB = drive.criar('Cot-5678-Outro.jpeg', pastaCots, { mime: 'image/jpeg', bytes: 'jpeg B' });
   const ls = await lst('tk-compras', 'g8', 'soltos');
   const idsS = ls.d.arquivos.map(a => a.id);
-  ok(ls.st === 200 && idsS.includes(sA.id) && idsS.includes(sB.id) && !idsS.includes(orc), 'lista só os soltos de "02 Cotações" (não os de dentro das pastas)');
+  ok(ls.st === 200 && idsS.includes(sA.id) && idsS.includes(sB.id) && !idsS.includes(orc), 'lista só os soltos de "02 Cotações" (os fora do padrão)');
   ok(ls.d.arquivos.every(a => /^[0-9a-f]{32}$/.test(a.md5 || '')), 'cada arquivo vem com o md5 (para achar cópia igual)');
   ok((await lst('tk-gerente', 'g8', 'soltos')).st === 403, 'gerente não lista os soltos');
   const dentro = drive.criar('P15-COT-025 - ORC - FORNECEDOR D - rev0 - 2026-12-10.pdf', pastaCot, { bytes: '%PDF orçamento A' });
@@ -282,7 +282,7 @@ console.log('\n== enviar / listar / baixar');
   const c1 = await chamar('tk-dev', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: C21 }, corpo: pdf('antigo') });
   const c2 = await chamar('tk-dev', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: C21 }, corpo: pdf('antigo') });
   ok(c1.st === 200 && c2.st === 200 && c1.d.id === c2.d.id && c2.d.jaExistia === true, 'mesmo arquivo antigo copiado 2 vezes: um só no Drive');
-  ok(caminho(drive, c1.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-021 - Blocos/P15-COT-021 - ORC - FORNECEDOR T - rev0 - 2026-12-10.pdf', 'a cópia já vai para o lugar novo → ' + caminho(drive, c1.d.id));
+  ok(caminho(drive, c1.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-021 - ORC - FORNECEDOR T - rev0 - 2026-12-10.pdf', 'a cópia já vai para o lugar novo → ' + caminho(drive, c1.d.id));
 }
 
 // ---------- prévio → cotação ----------
@@ -291,24 +291,24 @@ console.log('\n== prévio → cotação');
   const { drive, chamar } = montar();
   const PV = { cot: 'cprev1', assunto: 'Porcelanato', previoData: '2026-12-10T13:00:00Z' };
   const p1 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: Object.assign({ fornecedor: 'FORNECEDOR A', rev: 0 }, PV) }, corpo: pdf('pv1') });
-  ok(caminho(drive, p1.d.id) === 'P15 - Studio G8/03 Prévios/P15-PREV - 2026-12-10 - Porcelanato/P15-PREV - ORC - FORNECEDOR A - rev0 - 2026-12-10.pdf', 'orçamento do prévio → ' + caminho(drive, p1.d.id));
+  ok(caminho(drive, p1.d.id) === 'P15 - Studio G8/03 Prévios/P15-PREV - ORC - FORNECEDOR A - rev0 - 2026-12-10.pdf', 'orçamento do prévio → ' + caminho(drive, p1.d.id));
   const p2 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: Object.assign({ fornecedor: 'FORNECEDOR B', rev: 0 }, PV) }, corpo: pdf('pv2') });
   const outroPv = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: { cot: 'cprev2', assunto: 'Porcelanato', previoData: '2026-12-10', fornecedor: 'FORNECEDOR A' } }, corpo: pdf('pv3') });
-  ok(drive.arqs.get(p2.d.id).parents[0] === drive.arqs.get(p1.d.id).parents[0] && drive.arqs.get(outroPv.d.id).parents[0] !== drive.arqs.get(p1.d.id).parents[0],
-    'cada prévio tem a sua pasta (mesmo com nome igual: acha pela marca)');
+  ok(drive.arqs.get(p2.d.id).parents[0] === drive.arqs.get(p1.d.id).parents[0] && drive.arqs.get(outroPv.d.id).parents[0] === drive.arqs.get(p1.d.id).parents[0]
+    && !drive.filhos(drive.arqs.get(p1.d.id).parents[0]).some(a => a.mimeType === drive.PASTA), 'os prévios ficam direto em "03 Prévios" (sem subpasta)');
   const lpv = await chamar('tk-compras', 'listar', { q: { obra: 'g8', pasta: 'cotacao', tipo: 'orcamento', dados: PV } });
   ok(lpv.d.arquivos.length === 2 && /03 Prévios/.test(lpv.d.pasta.caminho), '"+" do prévio lista a pasta dele em "03 Prévios"');
   // "Comprar agora" + recarregar mapa: ganhou o nº 40
   const PN = Object.assign({}, PV, { numero: 40 });
   const p3 = await chamar('tk-compras', 'enviar', { q: { obra: 'g8', tipo: 'orcamento', dados: Object.assign({ fornecedor: 'FORNECEDOR A', rev: 1 }, PN) }, corpo: pdf('rev1') });
-  const pastaCot = pastaPor(drive, 'P15 - Studio G8', '02 Cotações', 'P15-COT-040 - Porcelanato');
-  ok(!!pastaCot && caminho(drive, p3.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-040 - Porcelanato/P15-COT-040 - ORC - FORNECEDOR A - rev1 - 2026-12-10.pdf', 'com nº: o arquivo novo vai para "02 Cotações/P15-COT-040 - Porcelanato"');
-  ok(pastaCot && drive.filhos(pastaCot.id).length === 3 && drive.arqs.get(p1.d.id).parents[0] === pastaCot.id, 'a pasta do prévio foi junto (com os 2 orçamentos dele): nada ficou para trás');
+  const pastaCot = pastaPor(drive, 'P15 - Studio G8', '02 Cotações');
+  ok(!!pastaCot && caminho(drive, p3.d.id) === 'P15 - Studio G8/02 Cotações/P15-COT-040 - ORC - FORNECEDOR A - rev1 - 2026-12-10.pdf', 'com nº: o arquivo novo vai direto para "02 Cotações"');
+  ok(pastaCot && drive.filhos(pastaCot.id).length === 3 && drive.arqs.get(p1.d.id).parents[0] === pastaCot.id && drive.arqs.get(p2.d.id).parents[0] === pastaCot.id, 'os 2 orçamentos do prévio vieram junto: nada ficou para trás');
   const p03 = pastaPor(drive, 'P15 - Studio G8', '03 Prévios');
   ok(drive.filhos(p03.id).length === 1, 'em "03 Prévios" fica só o outro prévio');
   const lpn = await montar({}, { drive }).chamar('tk-compras', 'listar', { q: { obra: 'g8', pasta: 'cotacao', tipo: 'orcamento', dados: PN } });
   ok(lpn.d.arquivos.length === 3, 'outra instância lista os 3 na pasta da cotação 40');
-  ok(drive.arqs.get(p1.d.id).name === 'P15-PREV - ORC - FORNECEDOR A - rev0 - 2026-12-10.pdf', 'os arquivos do prévio mantêm o nome (o "Reorganizar" troca, se quiser)');
+  ok(drive.arqs.get(p1.d.id).name === 'P15-COT-040 - ORC - FORNECEDOR A - rev0 - 2026-12-10.pdf' && drive.arqs.get(p1.d.id).appProperties.zr3_cot === '40', 'os arquivos do prévio ganham o nº no nome e na marca → ' + drive.arqs.get(p1.d.id).name);
 }
 
 // ---------- reorganizar o Drive do jeito antigo ----------
@@ -364,11 +364,11 @@ console.log('\n== reorganizar (Drive no jeito antigo)');
   const esperado = {
     [aMapa.id]: 'P15 - Studio G8/01 Mapas de cotação/P15-COT-025 - MAPA - rev0 - 2026-12-08.pdf',
     [aMapa1.id]: 'P15 - Studio G8/01 Mapas de cotação/P15-COT-025 - MAPA - rev1 - 2026-12-09.pdf',
-    [aOrc.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - Hidrante PPR/P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-09.pdf',
-    [aOrcB.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - Hidrante PPR/P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-09 (2).pdf',
-    [aOc.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - Hidrante PPR/P15-COT-025 - OC-4410 - FORNECEDOR A.pdf',
-    [aNf.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - Hidrante PPR/P15-COT-025 - NF - FORNECEDOR A - 2026-12-20.jpg',
-    [aPv.id]: 'P13 - Dualité/03 Prévios/P13-PREV - 2026-12-01 - Porcelanato/P13-PREV - ORC - FORNECEDOR B - rev0 - 2026-12-01.pdf',
+    [aOrc.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-09.pdf',
+    [aOrcB.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - ORC - FORNECEDOR A - rev1 - 2026-12-09 (2).pdf',
+    [aOc.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - OC-4410 - FORNECEDOR A.pdf',
+    [aNf.id]: 'P15 - Studio G8/02 Cotações/P15-COT-025 - NF - FORNECEDOR A - 2026-12-20.jpg',
+    [aPv.id]: 'P13 - Dualité/03 Prévios/P13-PREV - ORC - FORNECEDOR B - rev0 - 2026-12-01.pdf',
     [aSolto.id]: 'P15 - Studio G8/01 Mapas de cotação/Mapa UAU novo.pdf',
     [aDesc.id]: 'P15 - Studio G8/2 Orçamentos dos fornecedores/planilha de alguém.xlsx',
   };
@@ -398,11 +398,47 @@ console.log('\n== reorganizar (Drive no jeito antigo)');
   const m3 = montar({}, { drive, obras: obrasPadrao().map(o => o.obra_id === 'g8' ? Object.assign(o, { codigo: 'P16' }) : o) });
   const r3 = await m3.chamar('tk-dev', 'arrumar', { json: conhecidos[4] });
   const o3 = await m3.chamar('tk-dev', 'reorganizar', { json: { obra: 'g8' } });
-  ok(r3.d.nome === 'P16-COT-025 - OC-4410 - FORNECEDOR A.pdf' && /^P16 - Studio G8\/02 Cotações\/P16-COT-025 - Hidrante PPR\//.test(caminho(drive, aOc.id)) && o3.d.renomeada,
-    'código trocado (P15 → P16): o Reorganizar renomeia pasta da obra, da cotação e arquivo → ' + caminho(drive, aOc.id));
+  ok(r3.d.nome === 'P16-COT-025 - OC-4410 - FORNECEDOR A.pdf' && caminho(drive, aOc.id) === 'P16 - Studio G8/02 Cotações/P16-COT-025 - OC-4410 - FORNECEDOR A.pdf' && o3.d.renomeada,
+    'código trocado (P15 → P16): o Reorganizar renomeia a pasta da obra e o arquivo → ' + caminho(drive, aOc.id));
   ok((await chamar('tk-dev', 'arrumar', { json: { id: aOc.id, obra: 'g8' } })).st === 400, 'arrumar sem tipo: 400');
   ok((await chamar('tk-dev', 'arrumar', { json: { id: 'NAOEXISTE', obra: 'g8', tipo: 'oc' } })).st === 404, 'arrumar arquivo que sumiu do Drive: 404 (o site conta como "não achado")');
   console.log('\nÁrvore depois de reorganizar:\n' + drive.arvore());
+}
+
+// ---------- subpasta antiga da cotação: esvaziada para "02 Cotações" ----------
+console.log('\n== sem subpasta por cotação (as antigas são esvaziadas)');
+{
+  const { drive, chamar } = montar();
+  await chamar('tk-compras', 'listar', { q: { obra: 'dualite', pasta: 'cotacao', dados: { numero: 1 } } });   // cria a obra e "02 Cotações"
+  await chamar('tk-dev', 'reorganizar', { json: { obra: 'dualite' } });   // e "03 Prévios"
+  const p02 = pastaPor(drive, 'P13 - Dualité', '02 Cotações');
+  const velha = drive.criar('P13-COT-567 - Eletroduto, Fio, Fita e outros', p02.id, { pasta: true, app: { zr3: 'cot:567' } });
+  const v1 = drive.criar('P13-COT-567 - ORC - LUXCENTER - rev0 - 2026-12-14.pdf', velha.id, { app: { zr3_tipo: 'orcamento', zr3_cot: '567' } });
+  const v2 = drive.criar('P13-COT-567 - ORC - KRONA - rev0 - 2026-12-14.jpg', velha.id, { mime: 'image/jpeg', app: { zr3_tipo: 'orcamento', zr3_cot: '567' } });
+  const ja = drive.criar('P13-COT-567 - ORC - KRONA - rev0 - 2026-12-14.jpg', p02.id, { mime: 'image/jpeg', bytes: 'outra' });
+  const outraCot = drive.criar('P13-COT-568 - ORC - SSA - rev0 - 2026-12-14.pdf', p02.id, { app: { zr3_tipo: 'orcamento', zr3_cot: '568' } });
+  const solto = drive.criar('Cot-4475-Krona.jpeg', p02.id, { mime: 'image/jpeg' });
+  const l = await chamar('tk-compras', 'listar', { q: { obra: 'dualite', pasta: 'cotacao', tipo: 'orcamento', dados: { numero: 567, cot: 'c567', assunto: 'Eletroduto' } } });
+  const ids = l.d.arquivos.map(x => x.id);
+  ok(l.st === 200 && l.d.pasta.caminho === 'P13 - Dualité / 02 Cotações', 'o "+" mostra "P13 - Dualité / 02 Cotações"');
+  ok(drive.arqs.get(velha.id).trashed && drive.arqs.get(v1.id).parents[0] === p02.id && drive.arqs.get(v2.id).parents[0] === p02.id, 'a subpasta antiga foi esvaziada para "02 Cotações" e foi para a lixeira');
+  ok(drive.arqs.get(v2.id).name === 'P13-COT-567 - ORC - KRONA - rev0 - 2026-12-14 (2).jpg' && !drive.arqs.get(ja.id).trashed, 'nome repetido ao subir: "(2)", nada é apagado');
+  ok(ids.includes(v1.id) && ids.includes(v2.id) && ids.includes(ja.id) && !ids.includes(outraCot.id) && !ids.includes(solto.id), 'lista só os da cotação 567 (pela marca ou pelo nome), não os da 568 nem os soltos');
+  const ls = await chamar('tk-compras', 'listar', { q: { obra: 'dualite', pasta: 'soltos' } });
+  ok(ls.d.arquivos.length === 1 && ls.d.arquivos[0].id === solto.id, 'soltos: só o que está fora do padrão');
+  // Reorganizar: esvazia todas as subpastas de cotação/prévio; pasta de outra coisa fica
+  const p03 = pastaPor(drive, 'P13 - Dualité', '03 Prévios');
+  const s26 = drive.criar('P13-COT-026 - Areia', p02.id, { pasta: true });
+  const a26 = drive.criar('P13-COT-026 - OC-1 - X.pdf', s26.id);
+  const sPv = drive.criar('P13-PREV - 2026-12-01 - Piso', p03.id, { pasta: true, app: { zr3: 'prev:cpv' } });
+  const aPv = drive.criar('P13-PREV - ORC - Y - rev0 - 2026-12-01.pdf', sPv.id);
+  const fotos = drive.criar('Fotos da obra', p02.id, { pasta: true });
+  drive.criar('foto.jpg', fotos.id, { mime: 'image/jpeg' });
+  const r = await chamar('tk-dev', 'reorganizar', { json: { obra: 'dualite' } });
+  ok(r.st === 200 && r.d.subpastas === 2 && r.d.arquivosSubiram === 2, 'Reorganizar: 2 subpastas esvaziadas, 2 arquivos subiram (' + JSON.stringify([r.d.subpastas, r.d.arquivosSubiram]) + ')');
+  ok(drive.arqs.get(a26.id).parents[0] === p02.id && drive.arqs.get(aPv.id).parents[0] === p03.id && drive.arqs.get(s26.id).trashed && drive.arqs.get(sPv.id).trashed, 'cotação → "02 Cotações", prévio → "03 Prévios"');
+  ok(!drive.arqs.get(fotos.id).trashed && drive.filhos(fotos.id).length === 1, 'pasta que não é de cotação ("Fotos da obra") fica como está');
+  ok(!drive.naLixeira().some(x => x.mimeType !== drive.PASTA), 'nenhum arquivo foi para a lixeira, só as pastas vazias');
 }
 
 // ---------- planilhas: orçamento da obra e histórico do UAU ----------

@@ -286,7 +286,7 @@ function driveDesenharModal(){
 document.addEventListener('keydown', e=>{ if (e.key==='Escape' && DRV.modal && !DRV.modal.ocupado) driveFecharModal(); });
 window.addEventListener('hashchange', ()=>{ if (DRV.modal) driveFecharModal(); });
 
-/* "+" do fornecedor com o Drive ligado: a pasta da cotação (02 Cotações/P15-COT-025 - … ou, no prévio, 03 Prévios/…),
+/* "+" do fornecedor com o Drive ligado: os arquivos da cotação em "02 Cotações" (no prévio, "03 Prévios"), sem subpasta,
    só os orçamentos, + computador. Função antiga: a pasta antiga "2 Orçamentos dos fornecedores". */
 function driveEscolherOrcamento(id, forn){
   const d = S.docs.get(id) || {};
