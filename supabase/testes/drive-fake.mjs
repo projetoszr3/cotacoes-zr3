@@ -10,7 +10,7 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
   const arqs = new Map();          // id -> {id,name,mimeType,parents,appProperties,createdTime,modifiedTime,trashed,bytes}
   const envios = new Map();        // upload_id -> metadados
   let seq = 0, relogio = Date.parse('2026-12-01T12:00:00Z');
-  const chamadas = [];
+  const chamadas = [], apagados = [];
   const novoId = p => (p || 'F') + String(++seq).padStart(6, '0');
   const tempo = () => new Date(relogio += 1000).toISOString();
   arqs.set(raizId, { id: raizId, name: 'ZR3 - COTAÇÃO', mimeType: PASTA, parents: ['root'], appProperties: {}, createdTime: tempo(), trashed: false });
@@ -73,9 +73,19 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
       arqs.set(a.id, a);
       return resp(200, pub(a));
     }
+    // leitor do Google: copiar como Documento Google (OCR) -> exportar texto -> apagar
+    if ((m = /^\/drive\/v3\/files\/([^/]+)\/copy$/.exec(u.pathname)) && metodo === 'POST') {
+      const o = arqs.get(decodeURIComponent(m[1]));
+      if (!o) return resp(404, { error: { code: 404 } });
+      const meta = JSON.parse(String(init.body || '{}'));
+      const a = { id: novoId('D'), name: meta.name, mimeType: meta.mimeType, parents: meta.parents || [], appProperties: {}, createdTime: tempo(), trashed: false, texto: o.ocr || '' };
+      arqs.set(a.id, a);
+      return resp(200, { id: a.id });
+    }
     if ((m = /^\/drive\/v3\/files\/([^/]+)\/export$/.exec(u.pathname))) {
       const a = arqs.get(decodeURIComponent(m[1]));
       if (!a) return resp(404, { error: 'não achou' });
+      if (u.searchParams.get('mimeType') === 'text/plain') return new Response(a.texto || '', { status: 200, headers: { 'content-type': 'text/plain' } });
       return new Response(new TextEncoder().encode('%PDF-exportado ' + a.name), { status: 200, headers: { 'content-type': 'application/pdf' } });
     }
     if ((m = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname))) {
@@ -86,6 +96,7 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
         return new Response(a.bytes, { status: 200, headers: { 'content-type': a.mimeType } });
       }
       if (metodo === 'GET') return resp(200, pub(a));
+      if (metodo === 'DELETE') { arqs.delete(a.id); apagados.push(a.name); return new Response(null, { status: 204 }); }
       if (metodo === 'PATCH') {
         const corpo = JSON.parse(String(init.body || '{}'));
         if (corpo.name) a.name = corpo.name;
@@ -102,8 +113,8 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
   }
 
   /* ajudantes dos testes */
-  function criar(nome, paiId, { mime = 'application/pdf', bytes = '%PDF-1.4 teste', pasta = false, app = {} } = {}) {
-    const a = { id: novoId(pasta ? 'P' : 'F'), name: nome, mimeType: pasta ? PASTA : mime, parents: [paiId], appProperties: app, createdTime: tempo(), trashed: false,
+  function criar(nome, paiId, { mime = 'application/pdf', bytes = '%PDF-1.4 teste', pasta = false, app = {}, ocr = '' } = {}) {
+    const a = { id: novoId(pasta ? 'P' : 'F'), name: nome, mimeType: pasta ? PASTA : mime, parents: [paiId], appProperties: app, createdTime: tempo(), trashed: false, ocr,
       bytes: pasta ? null : (bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes)) };
     arqs.set(a.id, a);
     return a;
@@ -113,11 +124,12 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
   const arvore = (id = raizId, n = 0) => filhos(id).sort((a, b) => a.name.localeCompare(b.name))
     .map(a => '  '.repeat(n) + (a.mimeType === PASTA ? '[' + a.name + ']' : a.name) + '\n' + (a.mimeType === PASTA ? arvore(a.id, n + 1) : '')).join('');
   const naLixeira = () => [...arqs.values()].filter(a => a.trashed);
-  return { fetch: fetchDrive, raizId, arqs, chamadas, criar, filhos, achar, arvore, naLixeira, PASTA };
+  return { fetch: fetchDrive, raizId, arqs, chamadas, apagados, criar, filhos, achar, arvore, naLixeira, PASTA };
 }
 
 /* Supabase: /auth/v1/user e /rest/v1/{equipe,obras} conferindo o token de quem chama (como as regras do banco). */
-export function criarSupabaseFalso({ base = 'https://teste.supabase.co', pessoas = {}, obras = [], semCodigo = false } = {}) {
+export function criarSupabaseFalso({ base = 'https://teste.supabase.co', pessoas = {}, obras = [], semCodigo = false, servico = 'SR', cotacoes = [], auto = null } = {}) {
+  // servico = a service_role (só a função usa: arrumação automática); cotacoes = [{id, doc}]; auto = a linha da tabela drive_auto
   // pessoas: token -> {id, papel, obra_id}; obras: [{obra_id, nome, codigo?}]; semCodigo = banco sem a coluna "codigo" (drive-pastas.sql não rodou)
   const resp = (status, corpo) => new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
   async function fetchSb(url, init = {}) {
@@ -126,6 +138,34 @@ export function criarSupabaseFalso({ base = 'https://teste.supabase.co', pessoas
     const p = pessoas[tk];
     if (!h.get('apikey')) return resp(401, { message: 'No API key found in request' });
     if (u.pathname === '/auth/v1/user') return p ? resp(200, { id: p.id, email: p.id + '@zr3.local' }) : resp(401, { msg: 'invalid JWT' });
+    if (tk === servico && h.get('apikey') === servico) {
+      const campos = (u.searchParams.get('select') || '*').split(',');
+      if (u.pathname === '/rest/v1/obras') { const oid = (u.searchParams.get('obra_id') || '').replace(/^eq\./, '');
+        return resp(200, obras.filter(o => !oid || o.obra_id === oid).map(o => Object.fromEntries(campos.map(c => [c, o[c] == null ? null : o[c]])))); }
+      if (u.pathname === '/rest/v1/orcamentos') return resp(200, []);
+      if (u.pathname === '/rest/v1/cotacoes') {
+        let l = cotacoes.slice();
+        const st = u.searchParams.get('doc->>status'), an = u.searchParams.get('doc->>anexos');
+        if (st) { const v = /^in\.\((.*)\)$/.exec(st)[1].split(','); l = l.filter(c => v.includes(c.doc.status)); }
+        if (an) { const v = an.replace(/^ilike\./, '').replace(/\*/g, ''); l = l.filter(c => JSON.stringify(c.doc.anexos || {}).includes(v)); }
+        if (u.searchParams.get('limit')) l = l.slice(0, Number(u.searchParams.get('limit')));
+        return resp(200, l.map(c => Object.fromEntries(campos.map(k => [k, c[k]]))));
+      }
+      if (u.pathname === '/rest/v1/drive_auto') {
+        if (!auto) return resp(404, { code: 'PGRST205', message: 'tabela drive_auto não existe' });
+        if ((init.method || 'GET') === 'GET') return resp(200, [Object.fromEntries(campos.map(c => [c, auto[c]]))]);
+        const corpo = JSON.parse(String(init.body || '{}'));
+        const or = u.searchParams.get('or');
+        if (or) {
+          const lt = (/rodando_ate\.lt\."([^"]+)"/.exec(or) || [])[1];
+          const livre = auto.rodando_ate == null || (lt && auto.rodando_ate < lt);
+          if (!livre) return resp(200, []);
+        }
+        Object.assign(auto, corpo);
+        return resp(200, [Object.assign({}, auto)]);
+      }
+      return resp(404, { message: 'rota não existe no Supabase falso (serviço)' });
+    }
     if (!p) return resp(401, { message: 'JWT expired' });
     if (u.pathname === '/rest/v1/equipe') {
       const uid = (u.searchParams.get('user_id') || '').replace(/^eq\./, '');

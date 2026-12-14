@@ -1,6 +1,8 @@
 // Testes da função drive (supabase/functions/drive/index.ts) sem internet:
 // Google Drive e Supabase de mentira (drive-fake.mjs). Rode com Node 22.6+ (lê .ts direto):
 //   node supabase/testes/drive-teste.mjs
+import { gerarLeitura, blocoAtual } from '../functions/drive/leitura-gerar.mjs';
+import fs from 'node:fs';
 import { criarApp, nomePadrao, nomeLivre, extensao, prefixo, nomePastaCot, nomePastaObra, dataPadrao, jaNoPadrao, nomePlanilha, extensaoPlanilha } from '../functions/drive/index.ts';
 import { criarDriveFalso, criarSupabaseFalso, fetchJunto } from './drive-fake.mjs';
 
@@ -19,15 +21,15 @@ const PESSOAS = {
 };
 const obrasPadrao = () => [{ obra_id: 'g8', nome: 'Studio G8', codigo: 'P15' }, { obra_id: 'dualite', nome: 'Dualité', codigo: 'P13' }, { obra_id: 'artus', nome: 'Artus', codigo: null }];
 
-function montar(env = {}, { obras = obrasPadrao(), semCodigo = false, drive = criarDriveFalso() } = {}) {
-  const sb = criarSupabaseFalso({ base: SB, pessoas: PESSOAS, obras, semCodigo });
+function montar(env = {}, { obras = obrasPadrao(), semCodigo = false, drive = criarDriveFalso(), cotacoes = [], auto = null, lerPdf } = {}) {
+  const sb = criarSupabaseFalso({ base: SB, pessoas: PESSOAS, obras, semCodigo, servico: 'SR', cotacoes, auto });
   const E = Object.assign({ SUPABASE_URL: SB, SUPABASE_ANON_KEY: 'anon', GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'cs',
-    GOOGLE_REFRESH_TOKEN: 'REFRESH-OK', DRIVE_RAIZ_ID: drive.raizId }, env);
-  const app = criarApp({ env: k => E[k], fetch: fetchJunto(drive, sb), agora: () => Date.parse('2026-12-10T15:00:00Z') });
-  const chamar = async (tk, acao, { q = {}, json, corpo, tipo, origem = 'https://projetoszr3.github.io', metodo = 'POST' } = {}) => {
+    GOOGLE_REFRESH_TOKEN: 'REFRESH-OK', DRIVE_RAIZ_ID: drive.raizId, SUPABASE_SERVICE_ROLE_KEY: 'SR' }, env);
+  const app = criarApp({ env: k => E[k], fetch: fetchJunto(drive, sb), agora: () => Date.parse('2026-12-10T15:00:00Z'), lerPdf });
+  const chamar = async (tk, acao, { q = {}, json, corpo, tipo, origem = 'https://projetoszr3.github.io', metodo = 'POST', extra = {} } = {}) => {
     const u = new URL('https://fn.local/functions/v1/drive'); u.searchParams.set('acao', acao);
     for (const [k, v] of Object.entries(q)) u.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
-    const h = { apikey: 'sb_publishable_x', origin: origem };
+    const h = Object.assign({ apikey: 'sb_publishable_x', origin: origem }, extra);
     if (tk) h.authorization = 'Bearer ' + tk;
     if (json) h['content-type'] = 'application/json';
     if (corpo) h['content-type'] = tipo || 'application/pdf';
@@ -439,6 +441,74 @@ console.log('\n== sem subpasta por cotação (as antigas são esvaziadas)');
   ok(drive.arqs.get(a26.id).parents[0] === p02.id && drive.arqs.get(aPv.id).parents[0] === p03.id && drive.arqs.get(s26.id).trashed && drive.arqs.get(sPv.id).trashed, 'cotação → "02 Cotações", prévio → "03 Prévios"');
   ok(!drive.arqs.get(fotos.id).trashed && drive.filhos(fotos.id).length === 1, 'pasta que não é de cotação ("Fotos da obra") fica como está');
   ok(!drive.naLixeira().some(x => x.mimeType !== drive.PASTA), 'nenhum arquivo foi para a lixeira, só as pastas vazias');
+}
+
+// ---------- arrumação automática (relógio a cada 2 min) ----------
+console.log('\n== arrumação automática do Drive');
+{
+  const idx = fs.readFileSync(new URL('../functions/drive/index.ts', import.meta.url), 'utf8');
+  ok(blocoAtual(idx) === gerarLeitura(), 'a leitura do servidor é a mesma do site (se falhar: node supabase/functions/drive/leitura-gerar.mjs)');
+  // PDF de mentira: "%PDF-TEXTO" + linhas; o resto é PDF de imagem (sem texto)
+  const lerPdf = async b => { const t = new TextDecoder().decode(b); if (!t.startsWith('%PDF-TEXTO\n')) throw new Error('sem texto');
+    return [t.split('\n').slice(1).filter(Boolean).map((l, k) => ({ s: l, x: 10, y: 800 - k * 12, w: l.length * 4 }))]; };
+  const C567 = { id: 'c567', doc: { numero: 567, status: 'cotando', obraId: 'dualite', assunto: 'Eletroduto, Fio, Fita',
+    itens: { i1: { descricao: 'ELETRODUTO CORRUGADO 1 - PAREDE - NBR15465', unid: '25M', quant: 9 }, i2: { descricao: 'FITA ISOLANTE', unid: '20M', quant: 5 }, i3: { descricao: 'GRAMPO GTDU 3/4', unid: 'UN', quant: 26 } },
+    fornecedores: { f1: { nome: 'LUXCENTER MATERIAIS ELETRICOS', rev: 0 }, f2: { nome: '' } }, precos: { f1: { i1: 2.58 } }, anexos: { f1: [{ driveId: 'LIGADO-ID' }] } } };
+  const C568 = { id: 'c568', doc: { numero: 568, status: 'cotando', obra: 'RESIDENCIAL DUALITÉ', empresa: 'SCP', assunto: 'Cimento',   // sem obraId: acha a obra pelo nome, como o site
+    itens: { j1: { descricao: 'CIMENTO CP II 50KG', unid: 'SC', quant: 120 }, j2: { descricao: 'AREIA MEDIA LAVADA', unid: 'M3', quant: 30 } }, fornecedores: {}, precos: {}, anexos: {} } };
+  const C500 = { id: 'c500', doc: { numero: 500, status: 'aprovada', obraId: 'dualite', itens: C567.doc.itens } };   // fechada: não conta
+  const auto = { segredo: 'S3GREDO', ligado: true, rodando_ate: null };
+  const cotacoes = [C567, C568, C500];
+  const { drive, chamar } = montar({}, { cotacoes, auto, lerPdf });
+  await chamar('tk-compras', 'listar', { q: { obra: 'dualite', pasta: 'cotacao', dados: { numero: 1 } } });
+  await chamar('tk-compras', 'listar', { q: { obra: 'g8', pasta: 'cotacao', dados: { numero: 1 } } });
+  const p02 = pastaPor(drive, 'P13 - Dualité', '02 Cotações'), g02 = pastaPor(drive, 'P15 - Studio G8', '02 Cotações');
+  const lux = drive.criar('Cot-17390-Luxcenter.pdf', p02.id, { bytes: '%PDF-TEXTO\nLUXCENTER MATERIAIS ELETRICOS LTDA\nCNPJ: 56.322.560/0001-17\n225  ELETRODUTO CORRUGADO 25MM  2,40  540,00\n5  FITA ISOLANTE 19MM X 20M  5,09  25,45\n26  GRAMPO GTDU 3/4  15,89  413,14\nTotal  978,59' });
+  const krona = drive.criar('Cot-4475-Krona.jpeg', p02.id, { mime: 'image/jpeg', bytes: 'jpeg-krona',
+    ocr: 'Krona Tubos e Conexões LTDA.\nCNPJ: 00.145.602/0001-37\nELETRODUTO DEPVCFLEXCORRUGADO 25MM 225 1,97 443,25\nFITA ISOLANTE ANTI-CHAMA 19MM X 20M 5 5,09 25,45' });
+  const ssaPadrao = drive.criar('P13-COT-567 - ORC - 64402-SSA - rev0 - 2026-12-10.pdf', p02.id, { bytes: '%PDF ssa' });
+  const ssaSolto = drive.criar('Cot- 64402-SSA.pdf', p02.id, { bytes: '%PDF ssa' });
+  const ligado = drive.criar('ssa de novo.pdf', p02.id, { bytes: '%PDF ssa' });
+  C567.doc.anexos.f1[0].driveId = ligado.id;
+  const cimento = drive.criar('Orcamento cimento.pdf', p02.id, { bytes: '%PDF-TEXTO\nCONSTRUMAX MATERIAIS DE CONSTRUCAO LTDA\nCNPJ 11.111.111/0001-11\n120  CIMENTO CP II 50KG  SC  35,00  4.200,00\n30  AREIA MEDIA LAVADA  M3  90,00  2.700,00' });
+  const foto = drive.criar('IMG_2026.jpg', p02.id, { mime: 'image/jpeg', bytes: 'foto qualquer', ocr: 'Churrasco de domingo\nlista: carvão 2 sacos' });
+  const g8 = drive.criar('Cot-9999.pdf', g02.id, { bytes: '%PDF-TEXTO\nX\n1  QUALQUER COISA  1,00  1,00\n2  OUTRA COISA  1,00  2,00' });
+  const cron = (senha, json = {}) => chamar(null, 'auto', { json, extra: senha ? { 'x-zr3-auto': senha } : {} });
+  ok((await cron('')).st === 401 && (await cron('errada')).st === 401, 'sem a senha da tabela (ou com outra): 401');
+  ok((await chamar('tk-compras', 'auto', { json: { seco: true } })).st === 403, 'Compras não roda na mão (só o dev)');
+  const seco = await chamar('tk-dev', 'auto', { json: { seco: true } });
+  ok(seco.st === 200 && seco.d.renomeados.length === 3 && drive.arqs.get(lux.id).name === 'Cot-17390-Luxcenter.pdf' && !drive.arqs.get(ssaSolto.id).trashed && !drive.arqs.get(lux.id).appProperties.zr3_auto,
+    'dev "seco": diz o que faria e não mexe em nada');
+  const r1 = await cron('S3GREDO');
+  ok(r1.st === 200 && !r1.d.erros.length, 'rodada do relógio: ok, sem erro' + (r1.d.erros.length ? ' ' + JSON.stringify(r1.d.erros) : ''));
+  ok(drive.arqs.get(lux.id).name === 'P13-COT-567 - ORC - LUXCENTER MATERIAIS ELETRICOS - rev1 - 2026-12-10.pdf' && drive.arqs.get(lux.id).parents[0] === p02.id,
+    'PDF da Luxcenter: nome da coluna dela, rev1 (a coluna já tinha preço) → ' + drive.arqs.get(lux.id).name);
+  ok(/^P13-COT-567 - ORC - KRONA TUBOS E CONEX(O|Õ)ES - rev0 - 2026-12-10\.jpg$/.test(drive.arqs.get(krona.id).name), 'foto da Krona lida pelo Google, palavras grudadas: rev0 → ' + drive.arqs.get(krona.id).name);
+  ok(![...drive.arqs.values()].some(x => /leitura temporaria/.test(x.name)) && drive.apagados.filter(n => /leitura temporaria/.test(n)).length === 4, 'as cópias temporárias da leitura do Google foram apagadas (2 no seco + 2 na rodada)');
+  ok(drive.arqs.get(cimento.id).name === 'P13-COT-568 - ORC - CONSTRUMAX MATERIAIS DE CONSTRUCAO - rev0 - 2026-12-10.pdf', 'cimento vai para a 568 (obra achada pelo nome, como no site) → ' + drive.arqs.get(cimento.id).name);
+  ok(drive.arqs.get(ssaSolto.id).trashed && !drive.arqs.get(ssaPadrao.id).trashed && r1.d.lixeira.length === 1, 'SSA solto idêntico ao do padrão: lixeira; o do padrão fica');
+  ok(!drive.arqs.get(ligado.id).trashed && r1.d.ficaram.some(x => x.nome === 'ssa de novo.pdf' && /ligada a uma cotação/.test(x.motivo)), 'cópia igual, mas ligada a uma cotação: NÃO vai para a lixeira');
+  ok(drive.arqs.get(foto.id).name === 'IMG_2026.jpg' && /^v1:/.test(drive.arqs.get(foto.id).appProperties.zr3_auto || ''), 'foto que não é orçamento: fica como está (marcada como vista)');
+  ok(drive.arqs.get(g8.id).name === 'Cot-9999.pdf' && r1.d.ficaram.some(x => x.nome === 'Cot-9999.pdf' && /nenhuma cotação/.test(x.motivo)), 'obra sem cotação em andamento: fica');
+  ok(auto.rodando_ate === null && auto.ultimo && auto.ultimo.renomeados.length === 3 && !!auto.ultima_em, 'a trava foi solta e o resumo ficou na tabela (ultimo)');
+  const lidos1 = r1.d.lidos;
+  const r2 = await cron('S3GREDO');
+  ok(r2.d.lidos === 0 && !r2.d.renomeados.length && !r2.d.lixeira.length, '2ª rodada: nada é lido de novo (lidos ' + lidos1 + ' → ' + r2.d.lidos + ')');
+  C568.doc.itens.j3 = { descricao: 'CAL HIDRATADA', unid: 'SC', quant: 10 };
+  const r3 = await cron('S3GREDO');
+  ok(r3.d.lidos === 1 && r3.d.ficaram.some(x => x.nome === 'IMG_2026.jpg'), 'cotação da obra mudou (item novo): a foto é lida de novo, e continua lá');
+  auto.rodando_ate = '2026-12-10T15:01:00.000Z';
+  ok((await cron('S3GREDO')).d.ocupado === true, 'outra rodada ainda rodando: esta não faz nada');
+  auto.rodando_ate = '2026-12-10T14:00:00.000Z';
+  ok((await cron('S3GREDO')).d.ocupado !== true, 'trava velha (rodada que caiu): passa');
+  auto.ligado = false;
+  ok((await cron('S3GREDO')).d.desligado === true, 'desligado na tabela: não faz nada');
+  const dg = await chamar('tk-dev', 'auto', { json: { teste: krona.id } });
+  ok(dg.st === 200 && dg.d.como === 'leitor do Google' && dg.d.linhas.length === 2 && dg.d.pontos.find(x => x.cot === 567).pontos === 2 && dg.d.pontos.find(x => x.cot === 568).pontos === 0 && drive.arqs.get(krona.id).name.startsWith('P13-COT-567'),
+    'diagnóstico do dev (um arquivo): como leu, linhas e pontos por cotação, sem mexer');
+  ok((await chamar('tk-compras', 'auto', { json: { teste: krona.id } })).st === 403, 'diagnóstico: só o dev');
+  const sem = montar({}, { cotacoes, auto: null, lerPdf });
+  ok((await sem.chamar(null, 'auto', { json: {}, extra: { 'x-zr3-auto': 'S3GREDO' } })).st === 503, 'sem a tabela drive_auto (SQL não rodou): 503, nada muda');
 }
 
 // ---------- planilhas: orçamento da obra e histórico do UAU ----------

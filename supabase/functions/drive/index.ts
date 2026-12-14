@@ -67,7 +67,8 @@ const SEGREDOS = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TO
 const ORIGENS = ['https://projetoszr3.github.io'];
 const CAMPOS_ARQ = 'id,name,mimeType,size,md5Checksum,createdTime,modifiedTime,webViewLink,parents,appProperties,trashed';
 
-type Deps = { env: (k: string) => string | undefined, fetch: typeof fetch, agora?: () => number };
+/* lerPdf: bytes do PDF -> páginas [[{s,x,y,w}]] (nos testes, um leitor falso; no Supabase, o unpdf/pdf.js) */
+type Deps = { env: (k: string) => string | undefined, fetch: typeof fetch, agora?: () => number, lerPdf?: (b: Uint8Array) => Promise<any[]> };
 type Eu = { id: string, papel: string | null, obra: string | null, jwt: string, chave: string };
 type Obra = { id: string, nome: string, codigo: string, pasta: string };
 
@@ -189,6 +190,224 @@ export function podeEnviar(eu: { papel: string | null }, tipo: string): boolean 
 export function podeObra(eu: { papel: string | null, obra: string | null }, obraId: string): boolean {
   return eu.papel !== 'obra' || !eu.obra || eu.obra === obraId;
 }
+
+// ==== LEITURA: gerado por leitura-gerar.mjs a partir de js/app.js e js/drive.js. NÃO EDITE AQUI. ====
+// deno-lint-ignore-file
+// @ts-ignore: código do site (JavaScript), sem tipos
+const LEITURA: any = (() => {
+function parseNum(s){
+  s = String(s==null?'':s).trim().replace(/R\$|\s/g,'');
+  if (!s) return null;
+  if (s.includes(',')) s = s.replace(/\./g,'').replace(',','.');
+  const n = Number(s);
+  return isFinite(n) ? n : NaN;
+}
+const semAcentoMin = s => String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+const PARADAS = new Set(['de','da','do','das','dos','para','com','em','e','a','o','x','c','p','ou','na','no','tipo','ref']);
+function tokens(s){
+  const t = semAcentoMin(s).replace(/[º°ª]/g,' ').split(/[^a-z0-9.,/]+/).flatMap(w=>{
+    w = w.replace(/^[.,/]+|[.,/]+$/g,''); if (!w) return [];
+    const nums = w.match(/\d+(?:[.,]\d+)?/g) || [];          // 75mm -> 75mm + 75 ; 75x50mm -> 75x50mm + 75 + 50
+    return nums.length && nums.join('')!==w ? [w, ...new Set(nums)] : [w];
+  });
+  return t.filter(w=>!PARADAS.has(w));
+}
+function parecido(a, b){
+  const A = new Set(tokens(a)), B = new Set(tokens(b));
+  if (!A.size || !B.size) return 0;
+  // palavra pesa mais; número pesa 1; "75mm" quase nada (o 75 já conta sozinho)
+  let s = 0; for (const w of A) if (B.has(w)) s += /^\d+(?:[.,]\d+)?$/.test(w) ? 1 : /\d/.test(w) ? 0.3 : 1.5;
+  return s / Math.sqrt(A.size * B.size);
+}
+const OBRA_PARADAS = new Set(['residencial','obra','material','materiais','studio','edificio','scp','ltda','me','zr3','empreendimentos','administradora','bens','comercial','marketing','r0','r1','r2','r3']);
+function linhasDoTexto(paginas){
+  const out = [];
+  for (const its of paginas){
+    const ord = its.slice().sort((a,b)=>b.y-a.y || a.x-b.x);
+    let lin = [];
+    const fecha = ()=>{ if(!lin.length) return; lin.sort((a,b)=>a.x-b.x); let s='', fim=null;
+      for (const i of lin){ s += fim==null ? i.s : (i.x-fim > 6 ? '  ' : ' ') + i.s; fim = i.x + (i.w || i.s.length*4); }
+      out.push(s); lin=[]; };
+    for (const i of ord){ if (lin.length && Math.abs(lin[0].y-i.y) > 2.5) fecha(); lin.push(i); }
+    fecha();
+  }
+  return out;
+}
+const RX_NUM_BR = /^(?:R\$)?(\d{1,3}(?:\.\d{3})+|\d+),(\d{1,6})$/;
+const RX_UNID = /^(un|und|unid|pc|pç|pca|m|mt|mts|cx|kg|br|cj|rl|rolo|pct|jg|l|lt|par|sc|gl)$/i;
+function linhasFornecedor(texto, ocr){
+  const linhas = [], fim = {};
+  let ultima = null, cont = 0;   // linha de produto anterior: a descrição pode continuar nas linhas de baixo (ex.: Luxcenter)
+  for (const bruta of String(texto||'').split(/\r?\n/)){
+    const l = bruta.replace(/R\$\s+/g,'R$').replace(/[|\[\]{}]/g,' ').replace(/(\d)\)/g,'$1 ').trim();
+    if (!l) continue;
+    const tot = /^(sub-?total|desconto|acr[eé]scimo|total|frete|valor l[ií]quido)\b[^\d]*?(?:R\$)?\s*([\d.]+,\d{2})\s*$/i.exec(l);
+    if (/^subtot\b|^sub-?total\s*:/i.test(l) && !tot){ ultima = null; continue; }
+    if (tot){ const k = semAcentoMin(tot[1]).replace('-','').replace(/^valor liquido$/,'total'); if (fim[k]==null) fim[k] = parseNum(tot[2]); ultima = null; continue; }
+    const pal = l.split(/\s+/);
+    const nums = [];
+    // número com vírgula; inteiro (quantidade "225"); e, da leitura de foto, a vírgula que sumiu ("135" = 1,35) ou virou barra ("3/73")
+    pal.forEach((w,i)=>{
+      if (RX_NUM_BR.test(w)) nums.push({i, v:parseNum(w)});
+      else if (/^\d{1,5}$/.test(w)) nums.push({i, v:Number(w), int:true, alt: ocr && w.length >= 3 ? Number(w)/100 : null});
+      else if (ocr && /^\d{1,4}\/\d{2}$/.test(w)) nums.push({i, v:null, int:true, alt:parseNum(w.replace('/',','))});
+    });
+    const decs = nums.filter(n=>!n.int);
+    // procura quant × preço = total entre os últimos números (pula colunas de desconto/IPI no meio);
+    // a quantidade pode vir sem vírgula ("225") e no começo da linha, antes da descrição.
+    // Preço e total corrigidos (alt) só valem se a conta fechar.
+    const ult = nums.slice(-8); let ach = null;
+    const valores = n => n.int ? (n.alt!=null ? [n.alt] : []) : [n.v];
+    if (decs.length >= 1)
+      for (let c=ult.length-1; c>=2 && !ach; c--) for (let b=c-1; b>=1 && !ach; b--) for (let a=b-1; a>=0 && !ach; a--){
+        const q = ult[a].v; if (!(q > 0)) continue;
+        for (const u of valores(ult[b])) for (const t of valores(ult[c])){
+          if (!ach && u>0 && Math.abs(q*u-t) <= Math.max(0.03, t*0.006)) ach = {a:ult[a], b:Object.assign({}, ult[b], {v:u}), c:Object.assign({}, ult[c], {v:t})};
+        }
+      }
+    let ok = !!ach;
+    if (!ach && decs.length >= 3){ const [a,b,c] = decs.slice(-3); ach = {a,b,c}; }
+    // foto sem o preço unitário ("250,00   460,83"): quantidade redonda e total → preço = total ÷ quantidade, para conferir
+    if (!ach && ocr && decs.length === 2 && Number.isInteger(decs[0].v) && decs[0].v > 0 && decs[1].v > decs[0].v*0.01){
+      const [a,c] = decs; ach = {a, b:{i:c.i, v:Math.round(c.v/a.v*10000)/10000}, c};
+    }
+    if (!ach){
+      // sem números: é o resto da descrição do produto de cima
+      if (ultima && cont < 3 && !decs.length && /[a-zà-ú]{3}/i.test(l) && !/:\s|p[aá]gina\s+\d|^(sub-?total|total|valor|desconto|frete|observa)/i.test(l)){ ultima.desc = (ultima.desc+' '+l).trim(); cont++; }
+      continue;
+    }
+    let antes = pal.slice(0, ach.a.i);
+    if (!antes.length) antes = pal.slice(ach.a.i+1, ach.b.i);   // "225  1232 - ELETRODUTO …  2,58  580,50": quantidade antes da descrição
+    while (antes.length && RX_UNID.test(antes[antes.length-1])) antes.pop();
+    while (antes.length && /^\d{8}$/.test(antes[antes.length-1])) antes.pop();   // NCM no fim (ex.: SSA)
+    if (antes.length > 2 && /^\d{1,3}$/.test(antes[0]) && /^\d[\d.\-]{2,}$/.test(antes[1])) antes.shift();   // nº do item antes do código
+    let cod = '';
+    if (antes.length && /^\d[\d.\-]{2,}$/.test(antes[0])) cod = antes.shift();
+    const desc = antes.join(' ').replace(/^[—–\-.\s]+/,'').trim();
+    if (!/[a-zà-ú]{3}/i.test(desc)){ ultima = null; continue; }
+    ultima = {cod, desc, q:ach.a.v, u:ach.b.v, t:ach.c.v, ok}; cont = 0;
+    linhas.push(ultima);
+  }
+  return {linhas, total: fim.total ?? null, subtotal: fim.subtotal ?? null, desconto: fim.desconto ?? null, frete: fim.frete ?? null};
+}
+const fatorUnid = it => { const m = /^(\d+(?:[.,]\d+)?)\s*(m|mt|mts|metros?)$/i.exec(String(it && it.unid || '').trim()); const n = m ? parseNum(m[1]) : 1; return n > 1 ? n : 1; };
+const qtdBate = (q, it) => { const Q = Number(it && it.quant); if (!(Q > 0) || !(q > 0)) return false; const f = fatorUnid(it); return Math.abs(q-Q) < 1e-6 || (f > 1 && Math.abs(q-Q*f) < 1e-6); };
+const descSolta = s => String(s||'').replace(/([a-zà-ú])([A-ZÀ-Ú])/g,'$1 $2').replace(/([A-Za-zÀ-ú])(\d)/g,'$1 $2').replace(/(\d)([A-Za-zÀ-ú])/g,'$1 $2').replace(/([º°])(\d)/g,'$1 $2');
+function casarLinhas(linhas, itens){
+  // linhas com o mesmo código do fornecedor (ou mesma descrição) viram um grupo: somam a quantidade
+  const grupos = new Map();
+  linhas.forEach((l,k)=>{ const ch = l.cod || semAcentoMin(l.desc); if (!grupos.has(ch)) grupos.set(ch, {ks:[], q:0, desc:l.desc}); const g = grupos.get(ch); g.ks.push(k); g.q += l.q; });
+  const pares = [];
+  for (const g of grupos.values()) for (const it of itens){
+    let s = parecido(descSolta(g.desc), descSolta(it.descricao));
+    const pa = tokens(descSolta(g.desc))[0], pb = tokens(descSolta(it.descricao))[0];
+    if (pa && pa===pb) s += 0.3;
+    if (qtdBate(g.q, it)) s += 0.5;
+    if (s >= 0.9) pares.push({g, it, s});
+  }
+  pares.sort((a,b)=>b.s-a.s);
+  const usadoG = new Set(), usadoI = new Set(), out = linhas.map(()=>'');
+  const liga = (g, it) => { usadoG.add(g); usadoI.add(it.id); g.ks.forEach(k=>out[k]=it.id); };
+  for (const p of pares){ if (usadoG.has(p.g) || usadoI.has(p.it.id)) continue; liga(p.g, p.it); }
+  // Nome diferente no PDF ("MANGUEIRA CORRUGADA" × "ELETRODUTO CORRUGADO"): liga pela quantidade
+  // quando só uma linha que sobrou e só um item que sobrou têm aquela quantidade. Itens repetidos no mapa contam como um.
+  for (let volta = 0; volta < 3; volta++){
+    let mudou = false;
+    const gs = [...grupos.values()].filter(g=>!usadoG.has(g));
+    const chaveIt = it => semAcentoMin(it.descricao)+'|'+it.quant;
+    const jaLigado = new Set(itens.filter(it=>usadoI.has(it.id)).map(chaveIt));
+    const unicos = [...new Map(itens.filter(it=>!jaLigado.has(chaveIt(it))).map(it=>[chaveIt(it), it])).values()];
+    for (const g of gs){
+      if (usadoG.has(g)) continue;
+      const cand = unicos.filter(it=>!usadoI.has(it.id) && qtdBate(g.q, it));
+      if (cand.length !== 1) continue;
+      if (gs.filter(h=>h!==g && qtdBate(h.q, cand[0])).length) continue;
+      liga(g, cand[0]); mudou = true;
+    }
+    if (!mudou) break;
+  }
+  return out;
+}
+function nomeDoArquivo(nome){
+  const padrao = / - ORC - (.+?) - rev\d+/i.exec(String(nome||''));   // "P13-COT-567 - ORC - LUXCENTER - rev0 - 2026-12-14.pdf"
+  if (padrao) return padrao[1].trim();
+  return String(nome||'').replace(/\.[a-z0-9]+$/i,'').replace(/^(cot(a[cç][aã]o)?|or[cç](amento)?)[\s._-]+/i,'').replace(/[\s._-]+\d[\d\s._/-]*$/,'').replace(/[_]+/g,' ').trim();
+}
+const ehPdf = a => /pdf/i.test(a.mime||'') || /\.pdf$/i.test(a.nome||'');
+const ehPdfOuImagem = a => ehPdf(a) || /^image\//i.test(a.mime||'') || /\.(png|jpe?g|webp|heic)$/i.test(a.nome||'');
+const jaNoPadraoArq = nome => /^Cot\s+(\d+|sem nº)\s+-\s/i.test(String(nome||'')) || /^(P\d{2,3}-)?(COT-(\d{3,}|sem nº)|PREV)\s-\s/.test(String(nome||''));
+const PALAVRAS_EMPRESA = /\b(comercio|comercial|materiais|material|distribuidora|distribuicao|industria|eletric|hidraul|ferragens|ferro|aco|construc|tubos|conexoes|madeireira|atacad|representac|metalurg|tintas|vidros|cimento|eletro|parafusos)/;
+const NAO_E_EMPRESA = /\b(rua|r\.|avenida|av\.|rodovia|bairro|cep|sala|centro|fone|telefone|celular|whats|orcamento|pedido|proposta|validade|data|pagina|cliente|vendedor|documento|recibo|cnpj|cpf|inscri|emitente|endereco|cidade|nome|total|subtotal|condicao|pagamento|entrega|frete|prazo|e-?mail|site|www|http|funcionari[oa]|atendente|representante|consultor|vendas)\b/;
+const inicioInteiro = seg => { const out = []; for (const w of seg.split(/\s+/)){ if (w.length <= 2) break; out.push(w); } return out.join(' '); };
+const PALAVRAS_EMPRESA_J = /(comercio|comercial|materiais|distribuidora|industria|eletric|hidraul|ferragens|construc|tubos|conexoes|madeireira|atacad|metalurg|tintas|vidros)/;
+const NAO_JUNTO = /(rua|avenida|rodovia|bairro|cep|fone|telefone|orcamento|documento|cnpj|cpf|inscri|emitente|endereco|cidade|vendedor|validade|pagina)/;
+const GENERICAS = new Set(['materiais','material','eletricos','eletrico','eletrica','comercio','comercial','distribuidora','dist','de','e','do','da','dos','das','hidraulicos','hidraulica','construcao','industria','ferragens','tubos','conexoes','ltda','me','epp','eireli','sa','cia','representacoes']);
+function nomeEmpresaDoTexto(texto){
+  const linhas = String(texto||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean).slice(0, 40);
+  // PDF com letras espaçadas ("SSA M A T E RI A I S E LE T RI C O S"): as checagens olham o texto sem espaços
+  const junto = l => l.replace(/\s+/g, '');
+  const cnpjOutro = k => linhas.slice(k, k+8).map(junto).some(l=>/cnpj/i.test(l) && /\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}/.test(l) && !/20\.?730\.?116/.test(l));
+  let melhor = null, nota = 0;
+  linhas.forEach((l, k)=>{
+    for (const seg0 of l.split(/\s{2,}|\s[|]\s/)){
+      const seg = seg0.replace(/^[^A-Za-zÀ-ú]+/, '').replace(/[^A-Za-zÀ-ú.)]+$/, '').trim();
+      const base = semAcentoMin(seg), baseJ = base.replace(/\s+/g, '');
+      const espacada = seg.split(/\s+/).filter(w=>w.length <= 2).length >= 4;
+      const letras = (seg.match(/[A-Za-zÀ-ú]/g)||[]).length;
+      if (letras < 4 || letras/junto(seg).length < 0.6 || /zr3/i.test(seg) || /[:@]/.test(seg) || NAO_E_EMPRESA.test(base) || (espacada && NAO_JUNTO.test(baseJ))) continue;
+      let s = (40-k)/40;
+      if (/\b(ltda|eireli|epp|s\/a|s\.a)\b|\bme$/i.test(seg)) s += 3;
+      if (PALAVRAS_EMPRESA.test(base) || (espacada && PALAVRAS_EMPRESA_J.test(baseJ))) s += 1.5;
+      const mai = (seg.match(/[A-ZÀ-Ú]/g)||[]).length;
+      if (mai/letras > 0.7) s += 1;
+      if (cnpjOutro(k)) s += 2;
+      if (s > nota){ nota = s; melhor = espacada ? (inicioInteiro(seg) || junto(seg)) : seg; }
+    }
+  });
+  if (!melhor || nota < 3) return '';
+  const pal = melhor.replace(/\b(ltda|eireli|epp|s\/a|s\.a|cia)\b\.?|\s+me$/gi, ' ').split(/\s+/).filter(Boolean);
+  while (pal.length > 1 && /\d/.test(pal[0])) pal.shift();   // sujeira da leitura da foto antes do nome ("1E6EA")
+  return pal.slice(0, 5).join(' ').replace(/[\s.,-]+$/, '').toUpperCase().slice(0, 50);
+}
+function colunaDoFornecedor(d, nome){
+  const pal = s => new Set(semAcentoMin(s).split(/[^a-z0-9]+/).filter(w=>w.length >= 3 && !GENERICAS.has(w)));
+  const A = pal(nome); if (!A.size) return null;
+  for (const [fid, f] of Object.entries(d.fornecedores||{})){
+    if (!f || !f.nome) continue;
+    for (const w of pal(f.nome)) if (A.has(w)) return Object.assign({id:fid}, f);
+  }
+  return null;
+}
+function fornecedorDoArquivo(d, a, texto){
+  const lido = nomeEmpresaDoTexto(texto);
+  const col = lido ? colunaDoFornecedor(d, lido) : null;
+  const forn = (col && col.nome) || lido || (nomeDoArquivo(a.nome) || '').toUpperCase();
+  return {forn: String(forn||'').replace(/\s+/g,' ').trim().slice(0, 60), col};
+}
+const ehDestaCotacao = (d, r, nomeArq) => pontosDaCotacao(d, r, nomeArq) > 0;
+function pontosDaCotacao(d, r, nomeArq){
+  const itens = Object.entries(d.itens||{}).filter(([,v])=>v).map(([iid,v])=>Object.assign({id:iid}, v));
+  const linhas = (r && r.linhas) || [];
+  if (!itens.length || !linhas.length) return 0;
+  const casa = casarLinhas(linhas, itens), porId = new Map(itens.map(it=>[it.id, it]));
+  const lig = casa.filter(Boolean).length;
+  const comQtd = linhas.filter((l,k)=>casa[k] && qtdBate(l.q, porId.get(casa[k]))).length;
+  // "forte": além da quantidade, a descrição parece (a quantidade sozinha pode bater por acaso: 9 = 9).
+  // Na foto a leitura gruda as palavras ("DEPVCFLEXCORRUGADO"): vale também uma palavra do item (6+ letras) no meio do texto.
+  const grudado = s => semAcentoMin(s).replace(/[^a-z0-9]/g, '');
+  const forte = linhas.filter((l,k)=>{ const it = casa[k] && porId.get(casa[k]); if (!it || !qtdBate(l.q, it)) return false;
+    const a = descSolta(l.desc), b = descSolta(it.descricao), pa = tokens(a)[0];
+    if (parecido(a, b) + (pa && pa===tokens(b)[0] ? 0.3 : 0) >= 0.6) return true;
+    const ga = grudado(l.desc);
+    return semAcentoMin(it.descricao).split(/[^a-z0-9]+/).some(w=>w.length >= 6 && !/^\d+$/.test(w) && ga.includes(w)); }).length;
+  const n = Number(d.numero), comNumero = n > 0 && new RegExp('(^|\\D)0*'+n+'(\\D|$)').test(String(nomeArq||'').replace(/\.[a-z0-9]{2,5}$/i, ''));
+  if (comNumero) return forte >= 1 ? forte : 0;
+  return forte >= 2 && comQtd >= 2 && lig/linhas.length >= 0.5 ? forte : 0;
+}
+const copiaN = nome => /\s\(\d+\)(\.[a-z0-9]{2,5})?$/i.test(String(nome||''));
+  return { parseNum, semAcentoMin, PARADAS, tokens, parecido, OBRA_PARADAS, linhasDoTexto, RX_NUM_BR, RX_UNID, linhasFornecedor, fatorUnid, qtdBate, descSolta, casarLinhas, nomeDoArquivo, ehPdf, ehPdfOuImagem, jaNoPadraoArq, PALAVRAS_EMPRESA, NAO_E_EMPRESA, inicioInteiro, PALAVRAS_EMPRESA_J, NAO_JUNTO, GENERICAS, nomeEmpresaDoTexto, colunaDoFornecedor, fornecedorDoArquivo, ehDestaCotacao, pontosDaCotacao, copiaN };
+})();
+// ==== FIM DA LEITURA ====
 
 /* ---------- a função ---------- */
 export function criarApp(deps: Deps) {
@@ -797,6 +1016,180 @@ export function criarApp(deps: Deps) {
     return res;
   }
 
+  /* ---------- arrumação automática do Drive (relógio do Supabase a cada 2 min, drive-auto.sql) ----------
+     Arquivo solto e fora do padrão em "02 Cotações" de cada obra: lê (PDF pelo texto; foto ou PDF de imagem pelo leitor
+     do próprio Google), procura a cotação em andamento da obra com a mesma regra do "+" do site (itens + quantidades) e
+     põe o nome padrão. Cópia idêntica de arquivo que já está no padrão vai para a lixeira. O que não bate fica como está
+     (marcado em zr3_auto, para não ler de novo até as cotações da obra mudarem). */
+  async function sbServico(caminho: string, init: RequestInit = {}): Promise<any> {
+    const base = env('SUPABASE_URL').replace(/\/+$/, ''), k = env('SUPABASE_SERVICE_ROLE_KEY');
+    if (!base || !k) throw erro(503, 'Falta SUPABASE_SERVICE_ROLE_KEY na função.');
+    const r = await f(base + '/rest/v1/' + caminho, Object.assign({}, init, {
+      headers: Object.assign({ apikey: k, authorization: 'Bearer ' + k, 'content-type': 'application/json' }, (init.headers || {}) as Record<string, string>) }));
+    if (!r.ok) throw erro(r.status === 404 ? 503 : 502, 'Supabase ' + r.status + ' em ' + caminho.split('?')[0] + ': ' + (await r.text().catch(() => '')).slice(0, 200));
+    const t = await r.text();
+    return t ? JSON.parse(t) : null;
+  }
+  const euSistema = (): Eu => ({ id: 'auto', papel: 'dev', obra: null, jwt: env('SUPABASE_SERVICE_ROLE_KEY'), chave: env('SUPABASE_SERVICE_ROLE_KEY') });
+  const lerPdf = deps.lerPdf || (async (b: Uint8Array) => {
+    const m: any = await import('npm:unpdf');
+    const pdf = await m.getDocumentProxy(b);
+    const out: any[] = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const tc = await (await pdf.getPage(n)).getTextContent();
+      out.push(tc.items.filter((i: any) => i.str && i.str.trim()).map((i: any) => ({ s: i.str.trim(), x: i.transform[4], y: i.transform[5], w: i.width || 0 })));
+    }
+    return out;
+  });
+  async function baixarBytes(id: string): Promise<Uint8Array> {
+    const r = await g(G + '/files/' + encodeURIComponent(id) + '?' + qs({ alt: 'media' }));
+    if (!r.ok) throw erro(502, 'O Drive não entregou o arquivo (' + r.status + ').');
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  /* foto ou PDF de imagem: o Google lê (copia como Documento Google com OCR, pega o texto e apaga a cópia na hora) */
+  async function textoPeloGoogle(id: string): Promise<string> {
+    const c = await gj(G + '/files/' + encodeURIComponent(id) + '/copy?' + qs({ fields: 'id', ocrLanguage: 'pt' }), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'zr3 - leitura temporaria (apagar)', mimeType: 'application/vnd.google-apps.document', parents: ['root'] }),
+    });
+    try {
+      const r = await g(G + '/files/' + encodeURIComponent(c.id) + '/export?' + qs({ mimeType: 'text/plain' }));
+      if (!r.ok) throw erro(502, 'O Google não leu o arquivo (' + r.status + ').');
+      return await r.text();
+    } finally {
+      await g(G + '/files/' + encodeURIComponent(c.id) + '?' + qs({}), { method: 'DELETE' }).catch(() => null);
+    }
+  }
+  async function lerOrcamento(a: any): Promise<any> {
+    const L = LEITURA;
+    if (L.ehPdf({ nome: a.name, mime: a.mimeType })) {
+      try {
+        const texto = L.linhasDoTexto(await lerPdf(await baixarBytes(a.id))).join('\n');
+        const r = L.linhasFornecedor(texto);
+        if (r.linhas.length >= 2) return Object.assign(r, { texto, ocr: false, como: 'texto do PDF' });
+      } catch (e: any) { console.warn('drive auto: PDF sem texto', a.name, e && e.message); }
+    }
+    const texto = await textoPeloGoogle(a.id);
+    return Object.assign(L.linhasFornecedor(texto, true), { texto, ocr: true, como: 'leitor do Google' });
+  }
+  /* obras e cotações em andamento (cotando ou prévio). A obra da cotação: a mesma regra do site (obraDaCotacao). */
+  async function cotacoesPorObra() {
+    const L = LEITURA;
+    const obras: any[] = (await sbServico('obras?select=obra_id,nome')) || [];
+    const orcs: any[] = (await sbServico('orcamentos?select=*').catch(() => [])) || [];
+    const cots: any[] = (await sbServico('cotacoes?select=id,doc&' + encodeURIComponent('doc->>status') + '=in.(cotando,previo)')) || [];
+    const lista = obras.map(o => Object.assign({}, o, { nome_planilha: (orcs.find(x => x.obra_id === o.obra_id) || {}).nome_planilha || '' }));
+    const tk = (s: string) => new Set(L.tokens(s).filter((w: string) => !L.OBRA_PARADAS.has(w)));
+    const obraDe = (d: any) => {
+      if (d.obraId) return d.obraId;
+      const alvo = tk([d.obra, d.empresa].join(' '));
+      let m: string | null = null, pts = 0;
+      for (const o of lista) { const t = tk([o.nome, o.nome_planilha].join(' ')); let n = 0; for (const w of t) if (alvo.has(w)) n++; if (n > pts) { pts = n; m = o.obra_id; } }
+      return m;
+    };
+    const porObra = new Map<string, any[]>();
+    for (const c of cots) {
+      const d = c.doc || {}, o = obraDe(d);
+      if (!o) continue;
+      if (!porObra.has(o)) porObra.set(o, []);
+      porObra.get(o)!.push({ id: c.id, d });
+    }
+    return { obras: lista, porObra };
+  }
+  /* o arquivo está ligado a alguma cotação? (aí nunca vai para a lixeira) */
+  async function usadoEmCotacao(id: string): Promise<boolean> {
+    const l = await sbServico('cotacoes?select=id&limit=1&' + encodeURIComponent('doc->>anexos') + '=ilike.' + encodeURIComponent('*' + id + '*'));
+    return Array.isArray(l) && l.length > 0;
+  }
+  async function acaoAuto(p: any) {
+    const L = LEITURA, t0 = agora(), LIMITE = 100000, seco = p.seco === true || p.seco === '1' || p.seco === 'true';
+    const res: any = { em: new Date(t0).toISOString(), seco, obras: [], lidos: 0, renomeados: [], lixeira: [], ficaram: [], erros: [], parou: false };
+    const { obras, porObra } = await cotacoesPorObra();
+    const eu = euSistema();
+    for (const o of obras) {
+      if (agora() - t0 > LIMITE) { res.parou = true; break; }
+      const ob = await obraInfo(eu, o.obra_id);
+      const p02 = await pastaNova(ob, 'cotacoes', false);
+      if (!p02) continue;
+      const todos = await arquivosDe(p02, CAMPOS_ARQ, 'createdTime');
+      const soltos = todos.filter(a => !jaNoPadrao(a.name) && L.ehPdfOuImagem({ nome: a.name, mime: a.mimeType }));
+      if (!soltos.length) continue;
+      const minhas = porObra.get(o.obra_id) || [];
+      const marca = 'v1:' + (await hashCurto(JSON.stringify(minhas.map((c: any) => [c.id, Object.keys(c.d.itens || {}).sort().join(',')])))).slice(0, 24);
+      res.obras.push({ obra: o.obra_id, soltos: soltos.length, cotacoes: minhas.length });
+      const marcar = async (a: any, v: string) => { if (!seco) await patch(a.id, { appProperties: { zr3_auto: v } }).catch(() => null); };
+      const ficou = async (a: any, motivo: string, extra: any = {}) => { await marcar(a, marca); res.ficaram.push(Object.assign({ obra: o.obra_id, nome: a.name, motivo }, extra)); };
+      for (const a of soltos) {
+        if (agora() - t0 > LIMITE) { res.parou = true; break; }
+        const visto = (a.appProperties || {}).zr3_auto;
+        if (!p.forcar && (visto === marca || visto === marca + ':t')) continue;   // já visto (":t" = a leitura caiu no meio: não insiste)
+        try {
+          const igual = a.md5Checksum && todos.find(b => b.id !== a.id && !b.trashed && jaNoPadrao(b.name) && b.md5Checksum === a.md5Checksum && String(b.size) === String(a.size));
+          if (igual) {
+            if (await usadoEmCotacao(a.id)) { await ficou(a, 'cópia igual a ' + igual.name + ', mas está ligada a uma cotação'); continue; }
+            if (!seco) { await patch(a.id, { trashed: true }); a.trashed = true; }
+            res.lixeira.push({ obra: o.obra_id, nome: a.name, igual: igual.name });
+            continue;
+          }
+          if (!minhas.length) { await ficou(a, 'nenhuma cotação em andamento nesta obra'); continue; }
+          await marcar(a, marca + ':t');
+          const r = await lerOrcamento(a);
+          res.lidos++;
+          let melhor: any = null, pts = 0, empate = false;
+          for (const c of minhas) {
+            const n = L.pontosDaCotacao(c.d, r, a.name);
+            if (n > pts) { melhor = c; pts = n; empate = false; } else if (n && n === pts) empate = true;
+          }
+          if (!melhor || empate) { await ficou(a, !melhor ? 'não bateu com nenhuma cotação em andamento' : 'serve para mais de uma cotação', { linhas: r.linhas.length, como: r.como }); continue; }
+          const d = melhor.d;
+          const { forn, col } = L.fornecedorDoArquivo(d, { nome: a.name }, r.texto);
+          if (!forn) { await ficou(a, 'não achei o nome do fornecedor', { cot: d.numero || 'prévio' }); continue; }
+          const temPreco = !!col && Object.values(((d.precos || {})[col.id]) || {}).some(v => typeof v === 'number');
+          const dados = { numero: d.numero || null, cot: melhor.id, assunto: d.assunto || '', material: d.assunto || '', previoData: d.criadoEm || d.data || '',
+            fornecedor: forn, rev: temPreco ? (Number(col.rev) || 0) + 1 : 0, nomeOriginal: a.name };
+          let para = '(seco) ' + forn;
+          if (!seco) {
+            const j = await moverArquivo(eu, { id: a.id, obra: o.obra_id, tipo: 'orcamento', dados }, false);
+            para = j.nome; a.name = j.nome;   // a próxima cópia igual a este já acha o nome padrão
+          }
+          res.renomeados.push({ obra: o.obra_id, de: (dados.nomeOriginal as string), para, cot: d.numero || 'prévio', pontos: pts, como: r.como });
+        } catch (e: any) {
+          res.erros.push({ obra: o.obra_id, nome: a.name, erro: (e && e.message) || String(e) });
+        }
+      }
+    }
+    return res;
+  }
+  /* diagnóstico do dev: lê UM arquivo (mesmo no padrão) e diz como leu e quantos pontos dá em cada cotação da obra. Não mexe em nada. */
+  async function acaoLerTeste(id: string) {
+    if (!/^[A-Za-z0-9_-]{5,200}$/.test(id)) throw erro(400, 'Arquivo inválido.');
+    const onde = await ondeEsta(id);
+    if (!onde || onde.arq.mimeType === PASTA_TIPO) throw erro(404, 'Este arquivo não está na pasta de compras do Drive.');
+    const oid = onde.obraPasta && String((onde.obraPasta.appProperties || {}).zr3 || '').replace(/^obra:/, '');
+    const { porObra } = await cotacoesPorObra();
+    const r = await lerOrcamento(onde.arq);
+    const minhas = porObra.get(oid || '') || [];
+    return { nome: onde.arq.name, obra: oid, como: r.como, linhas: r.linhas.map((l: any) => [l.desc, l.q, l.u, l.t]), texto: String(r.texto || '').slice(0, 2000),
+      fornecedor: minhas.length ? LEITURA.fornecedorDoArquivo(minhas[0].d, { nome: onde.arq.name }, r.texto).forn : LEITURA.nomeEmpresaDoTexto(r.texto),
+      pontos: minhas.map((c: any) => ({ cot: c.d.numero || 'prévio', pontos: LEITURA.pontosDaCotacao(c.d, r, onde.arq.name) })) };
+  }
+  /* trava: duas rodadas ao mesmo tempo não mexem no mesmo arquivo (vale 150 s; se a rodada cair, solta sozinha) */
+  async function travar(): Promise<boolean> {
+    const ag = new Date(agora()).toISOString(), ate = new Date(agora() + 150000).toISOString();
+    const l = await sbServico('drive_auto?id=eq.1&or=' + encodeURIComponent('(rodando_ate.is.null,rodando_ate.lt."' + ag + '")'),
+      { method: 'PATCH', headers: { prefer: 'return=representation' }, body: JSON.stringify({ rodando_ate: ate }) });
+    return Array.isArray(l) && l.length > 0;
+  }
+  async function rodadaAuto(p: any) {
+    if (!(await travar())) return { ocupado: true };
+    let res: any = null;
+    try { res = await acaoAuto(p); return res; }
+    catch (e: any) { res = { erro: (e && e.message) || String(e) }; throw e; }
+    finally {
+      await sbServico('drive_auto?id=eq.1', { method: 'PATCH', body: JSON.stringify({ rodando_ate: null, ultima_em: new Date(agora()).toISOString(), ultimo: res }) }).catch(() => null);
+    }
+  }
+
   return async function atender(req: Request): Promise<Response> {
     const h = cors(req.headers.get('origin'));
     const json = (corpo: unknown, status = 200) => new Response(JSON.stringify(corpo), {
@@ -811,6 +1204,14 @@ export function criarApp(deps: Deps) {
       if (faltam.length) {
         if (acao === 'estado') return json({ ligado: false, motivo: 'faltam os segredos ' + faltam.join(', ') + ' no Supabase' });
         throw erro(503, 'O Drive ainda não foi ligado (faltam segredos no Supabase).');
+      }
+      // relógio do Supabase (drive-auto.sql): sem login, com a senha da tabela drive_auto
+      const senhaAuto = req.headers.get('x-zr3-auto');
+      if (acao === 'auto' && senhaAuto) {
+        const cfg = ((await sbServico('drive_auto?id=eq.1&select=segredo,ligado')) || [])[0];
+        if (!cfg || !cfg.segredo || cfg.segredo !== senhaAuto) throw erro(401, 'Chamada automática sem a senha certa.');
+        if (!cfg.ligado) return json({ desligado: true });
+        return json(await rodadaAuto({}));
       }
       const eu = await quem(req);
       if (acao !== 'enviar' && /json/i.test(req.headers.get('content-type') || '')) {
@@ -832,6 +1233,12 @@ export function criarApp(deps: Deps) {
       if (acao === 'repetido') return json(await acaoRepetido(eu, p));
       if (acao === 'arrumar') return json(await acaoArrumar(eu, p));
       if (acao === 'reorganizar') return json(await acaoReorganizar(eu, p));
+      if (acao === 'auto') {   // o dev roda na mão para conferir (seco = só diz o que faria)
+        if (eu.papel !== 'dev') throw erro(403, 'Só o desenvolvedor roda a arrumação na mão.');
+        if (p.teste) return json(await acaoLerTeste(String(p.teste)));
+        const seco = p.seco === true || p.seco === '1' || p.seco === 'true';
+        return json(seco ? await acaoAuto(p) : await rodadaAuto(p));
+      }
       throw erro(400, 'Ação desconhecida.');
     } catch (e: any) {
       const st = Number(e && e.status) || 500;

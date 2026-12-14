@@ -357,10 +357,13 @@ function fornecedorDoArquivo(d, a, texto){
 }
 /* o arquivo é desta cotação? Linhas do orçamento que casam com itens do mapa e com a MESMA quantidade.
    Com o nº da cotação no nome do arquivo basta 1 linha; sem, pelo menos 2 e metade das linhas. */
-function ehDestaCotacao(d, r, nomeArq){
+/* pontos: quantas linhas casam com item + quantidade + descrição (0 = não é desta cotação). O servidor usa para
+   escolher a melhor cotação da obra quando o arquivo solto serviria para mais de uma. */
+const ehDestaCotacao = (d, r, nomeArq) => pontosDaCotacao(d, r, nomeArq) > 0;
+function pontosDaCotacao(d, r, nomeArq){
   const itens = Object.entries(d.itens||{}).filter(([,v])=>v).map(([iid,v])=>Object.assign({id:iid}, v));
   const linhas = (r && r.linhas) || [];
-  if (!itens.length || !linhas.length) return false;
+  if (!itens.length || !linhas.length) return 0;
   const casa = casarLinhas(linhas, itens), porId = new Map(itens.map(it=>[it.id, it]));
   const lig = casa.filter(Boolean).length;
   const comQtd = linhas.filter((l,k)=>casa[k] && qtdBate(l.q, porId.get(casa[k]))).length;
@@ -373,8 +376,8 @@ function ehDestaCotacao(d, r, nomeArq){
     const ga = grudado(l.desc);
     return semAcentoMin(it.descricao).split(/[^a-z0-9]+/).some(w=>w.length >= 6 && !/^\d+$/.test(w) && ga.includes(w)); }).length;
   const n = Number(d.numero), comNumero = n > 0 && new RegExp('(^|\\D)0*'+n+'(\\D|$)').test(String(nomeArq||'').replace(/\.[a-z0-9]{2,5}$/i, ''));
-  if (comNumero) return forte >= 1;
-  return forte >= 2 && comQtd >= 2 && lig/linhas.length >= 0.5;
+  if (comNumero) return forte >= 1 ? forte : 0;
+  return forte >= 2 && comQtd >= 2 && lig/linhas.length >= 0.5 ? forte : 0;
 }
 const copiaN = nome => /\s\(\d+\)(\.[a-z0-9]{2,5})?$/i.test(String(nome||''));
 async function lerArquivoDrive(a){
@@ -459,7 +462,7 @@ async function driveArrumarNomes(id, arqs){
     if (mudou || lixo || trouxe){
       driveListar(M.obra, M.pasta, true, M.extra);
       const t = [];
-      if (trouxe) t.push(trouxe+(trouxe>1 ? ' orçamentos soltos em "02 Cotações" vieram' : ' orçamento solto em "02 Cotações" veio')+' para a pasta desta cotação');
+      if (trouxe) t.push(trouxe+(trouxe>1 ? ' orçamentos soltos em "02 Cotações" ganharam' : ' orçamento solto em "02 Cotações" ganhou')+' o nome desta cotação');
       if (mudou) t.push(mudou+(mudou>1 ? ' arquivos ganharam' : ' arquivo ganhou')+' o nome padrão com o fornecedor');
       if (lixo) t.push(lixo+(lixo>1 ? ' cópias repetidas foram' : ' cópia repetida foi')+' para a lixeira do Drive');
       toast(t.join('; ')+'.');
