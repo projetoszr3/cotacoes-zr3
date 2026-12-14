@@ -364,10 +364,14 @@ function ehDestaCotacao(d, r, nomeArq){
   const casa = casarLinhas(linhas, itens), porId = new Map(itens.map(it=>[it.id, it]));
   const lig = casa.filter(Boolean).length;
   const comQtd = linhas.filter((l,k)=>casa[k] && qtdBate(l.q, porId.get(casa[k]))).length;
-  // "forte": além da quantidade, a descrição parece (a quantidade sozinha pode bater por acaso: 9 = 9)
+  // "forte": além da quantidade, a descrição parece (a quantidade sozinha pode bater por acaso: 9 = 9).
+  // Na foto a leitura gruda as palavras ("DEPVCFLEXCORRUGADO"): vale também uma palavra do item (6+ letras) no meio do texto.
+  const grudado = s => semAcentoMin(s).replace(/[^a-z0-9]/g, '');
   const forte = linhas.filter((l,k)=>{ const it = casa[k] && porId.get(casa[k]); if (!it || !qtdBate(l.q, it)) return false;
     const a = descSolta(l.desc), b = descSolta(it.descricao), pa = tokens(a)[0];
-    return parecido(a, b) + (pa && pa===tokens(b)[0] ? 0.3 : 0) >= 0.6; }).length;
+    if (parecido(a, b) + (pa && pa===tokens(b)[0] ? 0.3 : 0) >= 0.6) return true;
+    const ga = grudado(l.desc);
+    return semAcentoMin(it.descricao).split(/[^a-z0-9]+/).some(w=>w.length >= 6 && !/^\d+$/.test(w) && ga.includes(w)); }).length;
   const n = Number(d.numero), comNumero = n > 0 && new RegExp('(^|\\D)0*'+n+'(\\D|$)').test(String(nomeArq||'').replace(/\.[a-z0-9]{2,5}$/i, ''));
   if (comNumero) return forte >= 1;
   return forte >= 2 && comQtd >= 2 && lig/linhas.length >= 0.5;
