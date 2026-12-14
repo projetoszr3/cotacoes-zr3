@@ -409,6 +409,37 @@ const copiaN = nome => /\s\(\d+\)(\.[a-z0-9]{2,5})?$/i.test(String(nome||''));
 })();
 // ==== FIM DA LEITURA ====
 
+/* O leitor de foto do Google devolve UMA COLUNA POR LINHA ("ELETRODUTO …", "25", "225", "1,970", "443,25", …), e não a linha
+   do produto inteira. Aqui: os números em sequência viram trios quantidade × preço = total, ligados às descrições na mesma
+   ordem. Só a parte da tabela (da linha "Produto"/"Descrição" até "Peso"/"Valor total"/…). */
+const ROTULO_COL = /^(emb|qtde?|quant|unit|total|ipi|icms|peso|cubagem|valor|desc\.|produto|c[oó]d|und?\b|pre[cç]o|ref\b|item\b|subtotal)/i;
+export function linhasEmColunas(texto: string): any[] {
+  const L = LEITURA;
+  const linhas = String(texto || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let ini = linhas.findIndex(l => /^(produto|descri[cç][aã]o|item)\b/i.test(l));
+  if (ini < 0) ini = -1;
+  let fim = linhas.findIndex((l, k) => k > ini && /^(peso|cubagem|valor (merc|total|ipi|l[ií]quido)|total geral|observa)/i.test(l));
+  if (fim < 0) fim = linhas.length;
+  const nums: number[] = [], descs: string[] = [];
+  const ehNum = (w: string) => /^(\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,4})?$/.test(w);
+  for (const l of linhas.slice(ini + 1, fim)) {
+    const ws = l.split(/\s+/);
+    if (ws.every(ehNum)) { for (const w of ws) nums.push(L.parseNum(w)); continue; }
+    if (ROTULO_COL.test(l)) { for (const w of ws) if (ehNum(w)) nums.push(L.parseNum(w)); continue; }   // "Total 443,25 0,00"
+    if ((l.match(/[A-Za-zÀ-ú]/g) || []).length < 6) continue;
+    // duas descrições grudadas numa linha ("ELETRODUTO … 32MM ELETRODUTO … 25MM"): separa onde a 1ª palavra se repete
+    const p = l.split(/\s+/), w0 = p[0].toUpperCase(), cortes = [0];
+    if (w0.length >= 4) p.forEach((w, k) => { if (k > 0 && w.toUpperCase() === w0) cortes.push(k); });
+    cortes.forEach((c, k) => descs.push(p.slice(c, cortes[k + 1]).join(' ')));
+  }
+  const trios: any[] = [];
+  for (let a = 0; a + 2 < nums.length;) {
+    const q = nums[a], u = nums[a + 1], t = nums[a + 2];
+    if (q > 0 && u > 0 && t >= u && Math.abs(q * u - t) <= Math.max(0.03, t * 0.006)) { trios.push({ q, u, t }); a += 3; } else a++;
+  }
+  return trios.slice(0, descs.length).map((x, k) => ({ cod: '', desc: descs[k], q: x.q, u: x.u, t: x.t, ok: true }));
+}
+
 /* ---------- a função ---------- */
 export function criarApp(deps: Deps) {
   const env = (k: string) => (deps.env(k) || '').trim();
@@ -1070,7 +1101,9 @@ export function criarApp(deps: Deps) {
       } catch (e: any) { console.warn('drive auto: PDF sem texto', a.name, e && e.message); }
     }
     const texto = await textoPeloGoogle(a.id);
-    return Object.assign(L.linhasFornecedor(texto, true), { texto, ocr: true, como: 'leitor do Google' });
+    const r = L.linhasFornecedor(texto, true), col = linhasEmColunas(texto);
+    if (col.length > r.linhas.length) return Object.assign(r, { linhas: col, texto, ocr: true, como: 'leitor do Google (colunas)' });
+    return Object.assign(r, { texto, ocr: true, como: 'leitor do Google' });
   }
   /* obras e cotações em andamento (cotando ou prévio). A obra da cotação: a mesma regra do site (obraDaCotacao). */
   async function cotacoesPorObra() {

@@ -3,6 +3,7 @@
 //   node supabase/testes/drive-teste.mjs
 import { gerarLeitura, blocoAtual } from '../functions/drive/leitura-gerar.mjs';
 import fs from 'node:fs';
+import { linhasEmColunas } from '../functions/drive/index.ts';
 import { criarApp, nomePadrao, nomeLivre, extensao, prefixo, nomePastaCot, nomePastaObra, dataPadrao, jaNoPadrao, nomePlanilha, extensaoPlanilha } from '../functions/drive/index.ts';
 import { criarDriveFalso, criarSupabaseFalso, fetchJunto } from './drive-fake.mjs';
 
@@ -507,6 +508,18 @@ console.log('\n== arrumação automática do Drive');
   ok(dg.st === 200 && dg.d.como === 'leitor do Google' && dg.d.linhas.length === 2 && dg.d.pontos.find(x => x.cot === 567).pontos === 2 && dg.d.pontos.find(x => x.cot === 568).pontos === 0 && drive.arqs.get(krona.id).name.startsWith('P13-COT-567'),
     'diagnóstico do dev (um arquivo): como leu, linhas e pontos por cotação, sem mexer');
   ok((await chamar('tk-compras', 'auto', { json: { teste: krona.id } })).st === 403, 'diagnóstico: só o dev');
+  // o leitor do Google devolve uma coluna por linha (formato real da foto de um orçamento; nomes trocados)
+  const GOOGLE = ['________________', '', 'Fornecedor Teste Tubos LTDA.', 'Rua Tal, 1', 'CNPJ: 00.000.000/0001-00 IE.: 1', 'Cliente: 000/01-CLIENTE TESTE LTDA.',
+    'Página 1', 'No Orçamento: .4475 Emissão: 11/12/2026', 'Produto', 'Emb. Qtde', 'Unitário', '1232', '1231',
+    'ELETRODUTO DE PVC FLEX CORRUGADO 32MM - 25 MT ELETRODUTO DE PVC FLEX CORRUGADO 25MM 50 MT', '25', '225', '1,970', 'Total 443,25 0,00',
+    'IPI ICMS Ret Unit.Imp. Tot.c/Imp.', '0,00', '1,970', '443,25', '50', '800', '1,170', '936,00', '0,00', '0,00', '1,170', '936,00', '1302',
+    'FITA ISOLANTE ANTI-CHAMA C/CELOF.19MM X 20M', '10', '5', '4,427', '22,14', '3,32', '0,00', '5,091', '25,46', 'Peso:', '71,2700 kg', 'Valor Total:', 'R$ 1.404,71'].join('\r\n');
+  const lc = linhasEmColunas(GOOGLE);
+  ok(lc.length === 3 && lc[0].q === 225 && lc[0].u === 1.97 && lc[1].q === 800 && lc[1].t === 936 && lc[2].q === 5 && /^FITA/.test(lc[2].desc) && /32MM - 25 MT$/.test(lc[0].desc),
+    'foto lida pelo Google (uma coluna por linha): 3 produtos → ' + lc.map(l => l.q + '×' + l.u).join(', '));
+  const fotoCol = drive.criar('orc colunas.jpg', p02.id, { mime: 'image/jpeg', bytes: 'jpeg-col', ocr: GOOGLE });
+  const dc = await chamar('tk-dev', 'auto', { json: { teste: fotoCol.id } });
+  ok(dc.d.como === 'leitor do Google (colunas)' && dc.d.pontos.find(x => x.cot === 567).pontos === 2 && dc.d.pontos.find(x => x.cot === 568).pontos === 0, 'e essa foto dá 2 pontos na 567 (a de teste não tem o de 800 m) e 0 na 568 (' + dc.d.como + ')');
   const sem = montar({}, { cotacoes, auto: null, lerPdf });
   ok((await sem.chamar(null, 'auto', { json: {}, extra: { 'x-zr3-auto': 'S3GREDO' } })).st === 503, 'sem a tabela drive_auto (SQL não rodou): 503, nada muda');
 }
