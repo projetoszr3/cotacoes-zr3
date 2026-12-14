@@ -1,6 +1,8 @@
 // Google Drive e Supabase "de mentira", em memória, para testar a função drive sem internet.
 // Usado por drive-teste.mjs (e pela prévia do site). Só nomes genéricos de teste.
 
+import { createHash } from 'node:crypto';
+
 const PASTA = 'application/vnd.google-apps.folder';
 
 /* Drive: uma árvore de arquivos em memória que responde às mesmas URLs da API v3 que a função usa. */
@@ -17,7 +19,7 @@ export function criarDriveFalso({ raizId = 'RAIZ0001', tokenValido = 'REFRESH-OK
     const o = { id: a.id, name: a.name, mimeType: a.mimeType, parents: a.parents.slice(), appProperties: Object.assign({}, a.appProperties),
       createdTime: a.createdTime, modifiedTime: a.modifiedTime || a.createdTime, trashed: !!a.trashed,
       webViewLink: a.mimeType === PASTA ? `https://drive.google.com/drive/folders/${a.id}` : `https://drive.google.com/file/d/${a.id}/view` };
-    if (a.bytes) o.size = String(a.bytes.length);
+    if (a.bytes) { o.size = String(a.bytes.length); o.md5Checksum = createHash('md5').update(a.bytes).digest('hex'); }
     return o;
   };
   const resp = (status, corpo, headers = {}) => new Response(typeof corpo === 'string' || corpo instanceof Uint8Array ? corpo : JSON.stringify(corpo),

@@ -65,7 +65,7 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const MAX = 32 * 1024 * 1024;   // o mesmo limite da pasta "anexos" do Supabase
 const SEGREDOS = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN', 'DRIVE_RAIZ_ID'];
 const ORIGENS = ['https://projetoszr3.github.io'];
-const CAMPOS_ARQ = 'id,name,mimeType,size,createdTime,modifiedTime,webViewLink,parents,appProperties,trashed';
+const CAMPOS_ARQ = 'id,name,mimeType,size,md5Checksum,createdTime,modifiedTime,webViewLink,parents,appProperties,trashed';
 
 type Deps = { env: (k: string) => string | undefined, fetch: typeof fetch, agora?: () => number };
 type Eu = { id: string, papel: string | null, obra: string | null, jwt: string, chave: string };
@@ -486,7 +486,7 @@ export function criarApp(deps: Deps) {
   }
   const arquivoJson = (a: any) => ({
     id: a.id, nome: a.name, mime: a.mimeType || '', tam: a.size != null ? Number(a.size) : null,
-    criado: a.createdTime || null, modificado: a.modifiedTime || null,
+    criado: a.createdTime || null, modificado: a.modifiedTime || null, md5: a.md5Checksum || null,
     link: a.webViewLink || `https://drive.google.com/file/d/${a.id}/view`,
   });
   async function hashCurto(s: string): Promise<string> {
@@ -525,7 +525,8 @@ export function criarApp(deps: Deps) {
      tipo = "orcamento" mostra só os orçamentos). "orcamentos", "oc" e "notas" (site antigo): a pasta antiga, sem criar. */
   async function acaoListar(eu: Eu, p: Record<string, any>) {
     const obra = String(p.obra || '').trim(), qual = String(p.pasta || '');
-    if (!['mapas', 'cotacao', 'orcobra', 'historico', 'orcamentos', 'oc', 'notas'].includes(qual)) throw erro(400, 'Pasta inválida.');
+    if (!['mapas', 'cotacao', 'soltos', 'orcobra', 'historico', 'orcamentos', 'oc', 'notas'].includes(qual)) throw erro(400, 'Pasta inválida.');
+    if (qual === 'soltos' && !MONTAR.includes(eu.papel || '')) throw erro(403, 'O seu acesso não abre esta pasta.');
     if (PLANILHAS.includes(qual) && !podeLerTipo(eu, qual)) throw erro(403, 'O seu acesso não abre esta pasta.');
     if (!obraValida(obra)) throw erro(400, 'Obra inválida.');
     if (qual === 'mapas' && !podeLerTipo(eu, 'mapa')) throw erro(403, 'O seu acesso não abre esta pasta.');
@@ -535,6 +536,8 @@ export function criarApp(deps: Deps) {
     const ob = await obraInfo(eu, obra);
     let id: string | null, nome: string, filtro = (t: string) => podeLerTipo(eu, t);
     if (qual === 'mapas' || qual === 'orcobra') { id = await pastaNova(ob, qual, criar); nome = ob.pasta + ' / ' + PASTAS_NOVAS[qual]; }
+    // arquivos soltos direto em "02 Cotações" (fora da pasta de uma cotação): o site descobre de qual cotação são pelo conteúdo
+    else if (qual === 'soltos') { id = await pastaNova(ob, 'cotacoes', false); nome = ob.pasta + ' / ' + PASTAS_NOVAS.cotacoes; filtro = () => true; }
     else if (qual === 'historico') { id = await pastaHistorico(criar); nome = BASE_NOME + ' / ' + PASTAS_NOVAS.historico; }
     else if (qual === 'cotacao') {
       const dados = lerDados(p.dados);
@@ -544,7 +547,7 @@ export function criarApp(deps: Deps) {
       filtro = t => podeLerTipo(eu, t) && (!TIPOS.includes(so) || t === so);
     } else { id = await pastaAntiga(ob, qual); nome = ob.pasta + ' / ' + PASTAS_ANTIGAS[qual]; }
     if (!id) return { pasta: null, arquivos: [] };
-    const sub = qual === 'mapas' || PLANILHAS.includes(qual) ? { appProperties: { zr3: 'n:' + qual } } : qual === 'cotacao' ? null : { appProperties: { zr3: 'pasta:' + qual } };
+    const sub = qual === 'soltos' ? null : qual === 'mapas' || PLANILHAS.includes(qual) ? { appProperties: { zr3: 'n:' + qual } } : qual === 'cotacao' ? null : { appProperties: { zr3: 'pasta:' + qual } };
     const arqs = (await arquivosDe(id, CAMPOS_ARQ, 'createdTime desc'))
       .map(a => Object.assign(arquivoJson(a), { tipo: tipoDoArquivo(a, sub) }))
       .filter(a => filtro(a.tipo));
@@ -683,6 +686,23 @@ export function criarApp(deps: Deps) {
     if (!MONTAR.includes(eu.papel || '')) throw erro(403, 'O seu acesso não arruma arquivos no Drive.');
     return moverArquivo(eu, p, false);
   }
+  /* cópia repetida para a lixeira do Drive (fica 30 dias lá). Só quando o conteúdo é IDÊNTICO (md5 e tamanho)
+     a outro arquivo da mesma obra que fica, e só se o que sai está fora do padrão ou é uma cópia "… (2).pdf". */
+  async function acaoRepetido(eu: Eu, p: any) {
+    if (!MONTAR.includes(eu.papel || '')) throw erro(403, 'O seu acesso não arruma arquivos no Drive.');
+    const id = String(p.id || ''), igual = String(p.igual || '');
+    if (!/^[A-Za-z0-9_-]{5,200}$/.test(id) || !/^[A-Za-z0-9_-]{5,200}$/.test(igual) || id === igual) throw erro(400, 'Arquivo inválido.');
+    const [sai, fica] = [await ondeEsta(id), await ondeEsta(igual)];
+    if (!sai || !fica) throw erro(404, 'Este arquivo não está na pasta de compras do Drive.');
+    if (sai.arq.mimeType === PASTA_TIPO || fica.arq.mimeType === PASTA_TIPO) throw erro(400, 'Isto é uma pasta, não um arquivo.');
+    if (!sai.obraPasta || !fica.obraPasta || sai.obraPasta.id !== fica.obraPasta.id) throw erro(400, 'Os dois arquivos não são da mesma obra.');
+    const m1 = sai.arq.md5Checksum, m2 = fica.arq.md5Checksum;
+    if (!m1 || m1 !== m2 || String(sai.arq.size) !== String(fica.arq.size)) throw erro(409, 'Os arquivos não são iguais: nada foi apagado.');
+    const copia = /\s\(\d+\)(\.[a-z0-9]{2,5})?$/i.test(sai.arq.name || '');
+    if (jaNoPadrao(sai.arq.name) && !copia) throw erro(409, 'Este arquivo já está no padrão: nada foi apagado.');
+    await patch(id, { trashed: true }, {});
+    return { lixeira: true, id, nome: sai.arq.name, igual: fica.arq.name };
+  }
   async function acaoArrumar(eu: Eu, p: any) {
     if (eu.papel !== 'dev') throw erro(403, 'Só o desenvolvedor reorganiza o Drive.');
     if (p.obra == null) p.obra = '';
@@ -765,6 +785,7 @@ export function criarApp(deps: Deps) {
       if (acao === 'baixar') return await acaoBaixar(eu, p, h);
       if (acao === 'enviar') return json(await acaoEnviar(eu, p, req));
       if (acao === 'renomear') return json(await acaoRenomear(eu, p));
+      if (acao === 'repetido') return json(await acaoRepetido(eu, p));
       if (acao === 'arrumar') return json(await acaoArrumar(eu, p));
       if (acao === 'reorganizar') return json(await acaoReorganizar(eu, p));
       throw erro(400, 'Ação desconhecida.');

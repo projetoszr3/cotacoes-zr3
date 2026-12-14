@@ -252,6 +252,30 @@ console.log('\n== enviar / listar / baixar');
   ok((await chamar('tk-gerente', 'renomear', { json: { id: solto.id, nome: 'x.pdf' } })).st === 403, 'gerente não renomeia');
   ok((await chamar('tk-dev', 'renomear', { json: { id: fora.id, nome: 'x.pdf' } })).st === 404, 'não renomeia nada fora da pasta de compras');
 
+  // ---------- soltos em "02 Cotações" e cópias repetidas ----------
+  console.log('\n== arquivos soltos em "02 Cotações" e cópias repetidas');
+  const pastaCot = drive.arqs.get(orc).parents[0], pastaCots = drive.arqs.get(pastaCot).parents[0];
+  const sA = drive.criar('Cot-1234-Fornecedor.pdf', pastaCots, { bytes: '%PDF orçamento A' });
+  const sB = drive.criar('Cot-5678-Outro.jpeg', pastaCots, { mime: 'image/jpeg', bytes: 'jpeg B' });
+  const ls = await lst('tk-compras', 'g8', 'soltos');
+  const idsS = ls.d.arquivos.map(a => a.id);
+  ok(ls.st === 200 && idsS.includes(sA.id) && idsS.includes(sB.id) && !idsS.includes(orc), 'lista só os soltos de "02 Cotações" (não os de dentro das pastas)');
+  ok(ls.d.arquivos.every(a => /^[0-9a-f]{32}$/.test(a.md5 || '')), 'cada arquivo vem com o md5 (para achar cópia igual)');
+  ok((await lst('tk-gerente', 'g8', 'soltos')).st === 403, 'gerente não lista os soltos');
+  const dentro = drive.criar('P15-COT-025 - ORC - FORNECEDOR D - rev0 - 2026-12-10.pdf', pastaCot, { bytes: '%PDF orçamento A' });
+  const rep = (tk, id, igual) => chamar(tk, 'repetido', { json: { id, igual } });
+  ok((await rep('tk-gerente', sA.id, dentro.id)).st === 403, 'gerente não apaga');
+  ok((await rep('tk-compras', sB.id, dentro.id)).st === 409 && !drive.arqs.get(sB.id).trashed, 'conteúdo diferente: não apaga');
+  ok((await rep('tk-compras', dentro.id, sA.id)).st === 409 && !drive.arqs.get(dentro.id).trashed, 'o que está no padrão nunca vai para a lixeira');
+  ok((await rep('tk-compras', fora.id, dentro.id)).st === 404, 'arquivo fora da pasta de compras: não apaga');
+  ok((await rep('tk-compras', sA.id, sA.id)).st === 400, 'o mesmo arquivo dos dois lados: 400');
+  const rA = await rep('tk-compras', sA.id, dentro.id);
+  ok(rA.st === 200 && drive.arqs.get(sA.id).trashed && !drive.arqs.get(dentro.id).trashed, 'solto igual ao do padrão: vai para a lixeira, o do padrão fica');
+  const c2x = drive.criar('P15-COT-025 - ORC - FORNECEDOR D - rev0 - 2026-12-10 (2).pdf', pastaCot, { bytes: '%PDF orçamento A' });
+  ok((await rep('tk-compras', c2x.id, dentro.id)).st === 200 && drive.arqs.get(c2x.id).trashed, 'cópia "(2)" igual: vai para a lixeira');
+  const du = drive.criar('Cot-1.pdf', drive.achar(drive.raizId, 'P13 - Dualité')[0].id, { bytes: '%PDF orçamento A' });
+  ok((await rep('tk-compras', du.id, dentro.id)).st === 400 && !drive.arqs.get(du.id).trashed, 'arquivo igual de outra obra: não apaga');
+
   // ---------- cópia de arquivo antigo: não duplica ----------
   console.log('\n== cópia dos antigos (idempotente, já no padrão novo)');
   const C21 = { numero: 21, assunto: 'Blocos', cot: 'c21', fornecedor: 'FORNECEDOR T', rev: 0, origem: 'c21/f1/1700000000-orc.pdf', nomeOriginal: 'orc.pdf' };

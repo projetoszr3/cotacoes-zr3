@@ -20,7 +20,7 @@ const driveNumCot = d => (d && d.numero) ? 'nº '+d.numero : 'sem nº';
 const DRIVE_PASTAS = {mapas:'01 Mapas de cotação', cotacao:'02 Cotações', orcobra:'00 Orçamento da obra', historico:'Histórico UAU',
   orcamentos:'2 Orçamentos dos fornecedores', oc:'3 Ordens de compra', notas:'4 Notas e entregas'};
 /* estado: undefined (não conferido) | 'conferindo' | {ligado, motivo, raiz, padrao} */
-const DRV = {estado:undefined, uid:null, p:null, listas:new Map(), modal:null, mig:null, falhou:null, reorg:null, arrumados:new Map()};
+const DRV = {estado:undefined, uid:null, p:null, listas:new Map(), modal:null, mig:null, falhou:null, reorg:null, arrumados:new Map(), lidos:new Map(), foraDe:new Set()};   // lidos: arquivo do Drive já lido nesta sessão; foraDe: "cot|arquivo" solto que não é desta cotação
 const driveP2 = () => !!(DRV.estado && DRV.estado.ligado && DRV.estado.padrao >= 2);
 
 /* ---------- chamada à função ---------- */
@@ -294,7 +294,7 @@ function driveEscolherOrcamento(id, forn){
   const p2 = driveP2();
   driveEscolher({titulo:'Orçamento de '+(nome ? curto(nome) : 'fornecedor'), sub:`Cotação ${driveNumCot(d)} · escolha o PDF ou a foto do orçamento.`,
     obra:obraDoc(d), pasta: p2 ? 'cotacao' : 'orcamentos', extra: p2 ? {dados:cotDrive(d, id), tipo:'orcamento'} : null, aceita:ehPdfOuImagem, accept:ACEITA_ORC, usado:a=>usoDoArquivo(a, false),
-    topo: ()=>{ const A = DRV.modal && DRV.modal.arrumando; return A ? el('p',{class:'small muted', role:'status', style:'margin:0'}, el('span',{class:'gira', 'aria-hidden':'true'}), ` Pondo os arquivos da pasta no padrão: lendo ${A.feito+1} de ${A.total} (nome do fornecedor)…`) : null; },
+    topo: ()=>{ const A = DRV.modal && DRV.modal.arrumando; return A ? el('p',{class:'small muted', role:'status', style:'margin:0'}, el('span',{class:'gira', 'aria-hidden':'true'}), ' '+A.msg) : null; },
     arrumar: p2 && podeMexer() ? arqs=>driveArrumarNomes(id, arqs) : null,
     aoDrive: arq=>driveOrcamentoDoDrive(id, forn, arq),
     aoComputador: fs=>carregarNaColuna(id, forn, fs)});
@@ -348,36 +348,118 @@ function colunaDoFornecedor(d, nome){
   }
   return null;
 }
+/* nome da empresa lido do próprio arquivo -> {forn, col} (col = a coluna desta cotação que já é dele) */
+function fornecedorDoArquivo(d, a, texto){
+  const lido = nomeEmpresaDoTexto(texto);
+  const col = lido ? colunaDoFornecedor(d, lido) : null;
+  const forn = (col && col.nome) || lido || (nomeDoArquivo(a.nome) || '').toUpperCase();
+  return {forn: String(forn||'').replace(/\s+/g,' ').trim().slice(0, 60), col};
+}
+/* o arquivo é desta cotação? Linhas do orçamento que casam com itens do mapa e com a MESMA quantidade.
+   Com o nº da cotação no nome do arquivo basta 1 linha; sem, pelo menos 2 e metade das linhas. */
+function ehDestaCotacao(d, r, nomeArq){
+  const itens = Object.entries(d.itens||{}).filter(([,v])=>v).map(([iid,v])=>Object.assign({id:iid}, v));
+  const linhas = (r && r.linhas) || [];
+  if (!itens.length || !linhas.length) return false;
+  const casa = casarLinhas(linhas, itens), porId = new Map(itens.map(it=>[it.id, it]));
+  const lig = casa.filter(Boolean).length;
+  const comQtd = linhas.filter((l,k)=>casa[k] && qtdBate(l.q, porId.get(casa[k]))).length;
+  // "forte": além da quantidade, a descrição parece (a quantidade sozinha pode bater por acaso: 9 = 9)
+  const forte = linhas.filter((l,k)=>{ const it = casa[k] && porId.get(casa[k]); if (!it || !qtdBate(l.q, it)) return false;
+    const a = descSolta(l.desc), b = descSolta(it.descricao), pa = tokens(a)[0];
+    return parecido(a, b) + (pa && pa===tokens(b)[0] ? 0.3 : 0) >= 0.6; }).length;
+  const n = Number(d.numero), comNumero = n > 0 && new RegExp('(^|\\D)0*'+n+'(\\D|$)').test(String(nomeArq||'').replace(/\.[a-z0-9]{2,5}$/i, ''));
+  if (comNumero) return forte >= 1;
+  return forte >= 2 && comQtd >= 2 && lig/linhas.length >= 0.5;
+}
+const copiaN = nome => /\s\(\d+\)(\.[a-z0-9]{2,5})?$/i.test(String(nome||''));
+async function lerArquivoDrive(a){
+  if (DRV.lidos.has(a.id)) return DRV.lidos.get(a.id);
+  const blob = await baixarArquivo({driveId:a.id, mime:a.mime});
+  const r = await lerPdfFornecedor(new File([blob], a.nome, {type: a.mime || blob.type || 'application/pdf'}), ()=>{});
+  const guarda = {linhas:r.linhas, texto:r.texto};
+  DRV.lidos.set(a.id, guarda);
+  return guarda;
+}
+/* Ao abrir o "+" (pasta da cotação):
+   1. arquivo fora do padrão DENTRO da pasta da cotação: ganha o nome padrão com o fornecedor lido do arquivo;
+   2. cópia repetida dentro da pasta (mesmo conteúdo, "… (2).pdf" ou fora do padrão, não usada): vai para a lixeira do Drive;
+   3. arquivo solto em "02 Cotações" (a Joci põe lá do jeito que veio): se for desta cotação (pelo conteúdo), vai para a pasta
+      dela com o nome padrão; se for cópia igual de um que já está na pasta, vai para a lixeira. Os de outra cotação ficam. */
 async function driveArrumarNomes(id, arqs){
   const M = DRV.modal;
   if (!M || M.arrumando || DRV.arrumandoCot===id) return;
-  const pend = arqs.filter(a=>ehPdfOuImagem(a) && !jaNoPadraoArq(a.nome) && !DRV.arrumados.has(a.id) && !usoDoArquivo(a, false));
-  if (!pend.length) return;
-  DRV.arrumandoCot = id; M.arrumando = {feito:0, total:pend.length}; driveDesenharModal();
-  let mudou = 0;
+  const d0 = S.docs.get(id); if (!d0) return;
+  const obra = obraDoc(d0)||'';
+  if (!obra) return;
+  DRV.arrumandoCot = id;
+  let mudou = 0, lixo = 0, trouxe = 0;
+  const passo = (msg, feito, total) => { if (DRV.modal===M){ M.arrumando = {msg, feito, total}; driveDesenharModal(); } };
+  const naPasta = arqs.filter(a=>a && a.id).slice();
+  const igualNaPasta = (a, fora) => a.md5 && naPasta.find(b=>b.id!==a.id && b.md5===a.md5 && String(b.tam)===String(a.tam) && !(fora && fora(b)));
+  const usado = a => !!usoDoArquivo(a, false);
+  const repetido = async (a, igual) => { await driveJson('repetido', {json:{id:a.id, igual:igual.id}}); DRV.arrumados.set(a.id, 'lixeira'); lixo++; };
+  const nomeia = async (a, d, r) => {
+    const {forn, col} = fornecedorDoArquivo(d, a, r.texto);
+    if (!forn) return null;
+    const dados = dadosDrive(d, {tipo:'orcamento', fid: col ? col.id : null}, a.nome, id);
+    dados.fornecedor = forn;
+    if (!col) dados.rev = 0;
+    const j = await driveJson('renomear', {json:{id:a.id, tipo:'orcamento', dados, obra}});
+    DRV.arrumados.set(a.id, forn);
+    return j;
+  };
   try {
-    for (const a of pend){
+    // 2. cópias repetidas dentro da pasta (fica a usada / a do padrão)
+    for (const a of naPasta.slice()){
+      if (!ehPdfOuImagem(a) || usado(a) || DRV.arrumados.get(a.id)==='lixeira' || (jaNoPadraoArq(a.nome) && !copiaN(a.nome))) continue;
+      const fica = igualNaPasta(a, b=>DRV.arrumados.get(b.id)==='lixeira' || (copiaN(b.nome) && !usado(b)));
+      if (!fica) continue;
+      try { await repetido(a, fica); naPasta.splice(naPasta.indexOf(a), 1); } catch(e){ console.warn('Drive: não apagou a cópia', a.nome, e); }
+    }
+    // 1. fora do padrão dentro da pasta
+    const pend = naPasta.filter(a=>ehPdfOuImagem(a) && !jaNoPadraoArq(a.nome) && !DRV.arrumados.has(a.id) && !usado(a));
+    for (let k = 0; k < pend.length; k++){
+      const a = pend[k];
+      passo('Pondo os arquivos da pasta no padrão: lendo '+(k+1)+' de '+pend.length+' (nome do fornecedor)…');
       DRV.arrumados.set(a.id, '');   // não tenta de novo nesta sessão, mesmo se falhar
+      try { const d = S.docs.get(id); if (!d) break; if (await nomeia(a, d, await lerArquivoDrive(a))) mudou++; }
+      catch(e){ console.warn('Drive: não arrumou o nome de', a.nome, e); }
+    }
+    // 3. soltos em "02 Cotações"
+    passo('Procurando orçamentos desta cotação soltos em "02 Cotações"…');
+    let soltos = [];
+    try { const j = await driveJson('listar', {q:{obra, pasta:'soltos'}}); soltos = ((j && j.arquivos)||[]).filter(a=>ehPdfOuImagem(a) && !jaNoPadraoArq(a.nome) && DRV.arrumados.get(a.id)!=='lixeira'); }
+    catch(e){ console.warn('Drive: não listou os soltos', e); }
+    const porMd5 = new Map();
+    for (let k = 0; k < soltos.length; k++){
+      const a = soltos[k];
+      if (DRV.modal!==M) break;   // fechou a janela: para (o que já foi lido fica guardado para a próxima)
       try {
+        const fica = igualNaPasta(a);
+        if (fica){ await repetido(a, fica); continue; }
+        if (DRV.foraDe.has(id+'|'+a.id)) continue;
+        passo('Lendo os arquivos soltos em "02 Cotações": '+(k+1)+' de '+soltos.length+'…');
         const d = S.docs.get(id); if (!d) break;
-        const blob = await baixarArquivo({driveId:a.id, mime:a.mime});
-        const r = await lerPdfFornecedor(new File([blob], a.nome, {type: a.mime || blob.type || 'application/pdf'}), ()=>{});
-        const lido = nomeEmpresaDoTexto(r.texto);
-        const col = lido ? colunaDoFornecedor(d, lido) : null;
-        const forn = (col && col.nome) || lido || (nomeDoArquivo(a.nome) || '').toUpperCase();
-        if (!forn) continue;
-        const dados = dadosDrive(d, {tipo:'orcamento', fid: col ? col.id : null}, a.nome, id);
-        dados.fornecedor = String(forn).replace(/\s+/g,' ').trim().slice(0, 60);
-        if (!col) dados.rev = 0;
-        await driveJson('renomear', {json:{id:a.id, tipo:'orcamento', dados, obra:obraDoc(d)||''}});
-        DRV.arrumados.set(a.id, dados.fornecedor); mudou++;
-      } catch(e){ console.warn('Drive: não arrumou o nome de', a.nome, e); }
-      finally { if (DRV.modal===M){ M.arrumando.feito++; driveDesenharModal(); } }
+        const r = await lerArquivoDrive(a);
+        if (!ehDestaCotacao(d, r, a.nome)){ DRV.foraDe.add(id+'|'+a.id); continue; }
+        const igualSolto = a.md5 && porMd5.get(a.md5);
+        if (igualSolto){ await repetido(a, igualSolto); continue; }
+        const j = await nomeia(a, d, r);
+        if (j){ trouxe++; const novo = Object.assign({}, a, {id:j.id||a.id, nome:j.nome||a.nome}); naPasta.push(novo); if (a.md5) porMd5.set(a.md5, novo); }
+      } catch(e){ console.warn('Drive: solto', a.nome, e); }
     }
   } finally {
     DRV.arrumandoCot = null;
     if (DRV.modal===M){ M.arrumando = null; driveDesenharModal(); }
-    if (mudou){ driveListar(M.obra, M.pasta, true, M.extra); toast(`${mudou} ${mudou>1?'arquivos ganharam':'arquivo ganhou'} o nome padrão com o fornecedor.`); }
+    if (mudou || lixo || trouxe){
+      driveListar(M.obra, M.pasta, true, M.extra);
+      const t = [];
+      if (trouxe) t.push(trouxe+(trouxe>1 ? ' orçamentos soltos em "02 Cotações" vieram' : ' orçamento solto em "02 Cotações" veio')+' para a pasta desta cotação');
+      if (mudou) t.push(mudou+(mudou>1 ? ' arquivos ganharam' : ' arquivo ganhou')+' o nome padrão com o fornecedor');
+      if (lixo) t.push(lixo+(lixo>1 ? ' cópias repetidas foram' : ' cópia repetida foi')+' para a lixeira do Drive');
+      toast(t.join('; ')+'.');
+    }
   }
 }
 /* liga o arquivo do Drive à coluna do fornecedor (sem copiar), arruma o nome e já lê os preços */
