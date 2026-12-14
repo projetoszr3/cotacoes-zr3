@@ -2875,6 +2875,26 @@ const fatorUnid = it => { const m = /^(\d+(?:[.,]\d+)?)\s*(m|mt|mts|metros?)$/i.
 const qtdBate = (q, it) => { const Q = Number(it && it.quant); if (!(Q > 0) || !(q > 0)) return false; const f = fatorUnid(it); return Math.abs(q-Q) < 1e-6 || (f > 1 && Math.abs(q-Q*f) < 1e-6); };
 /* Separa palavras grudadas pela leitura da imagem: "JoelhoTigreEsgotoPVC45º75mm" -> "Joelho Tigre Esgoto PVC 45º 75 mm". */
 const descSolta = s => String(s||'').replace(/([a-zà-ú])([A-ZÀ-Ú])/g,'$1 $2').replace(/([A-Za-zÀ-ú])(\d)/g,'$1 $2').replace(/(\d)([A-Za-zÀ-ú])/g,'$1 $2').replace(/([º°])(\d)/g,'$1 $2');
+/* Bitola: o mapa fala em polegada (3/4, 1.1/4, 1") e o fornecedor em mm (25MM, 32MM, DN 40). Cada medida vira a(s) polegada(s)
+   que ela pode ser (40 mm é 1.1/4" no soldável e 1.1/2" no esgoto). "2,5MM²"/"2,50MM2" é seção de cabo: não conta. */
+const MM_POL = {15:['1/2'], 16:['1/2'], 20:['1/2'], 25:['3/4'], 32:['1'], 40:['1.1/4','1.1/2'], 50:['1.1/2','2'], 60:['2'], 75:['2.1/2','3'], 85:['3'], 100:['4'], 110:['4'], 150:['6']};
+function bitolas(s){
+  const t = semAcentoMin(s).replace(/(\d),(\d)/g,'$1.$2'), out = new Set();
+  for (const m of t.matchAll(/(?<![\d.\/])(?:(\d)[.\s-])?(\d{1,2})\/(2|4|8|16)(?![\d\/])/g)) out.add((m[1] ? m[1]+'.' : '')+m[2]+'/'+m[3]);
+  for (const m of t.matchAll(/(?<![\d.\/])(\d{1,2})\s*(?:"|''|pol\b|polegadas?\b)/g)) out.add(String(Number(m[1])));
+  for (const m of t.matchAll(/(?<![\d.])(\d{2,3})\s*mm(?![²2a-z])/g)) (MM_POL[m[1]]||[]).forEach(p=>out.add(p));
+  for (const m of t.matchAll(/\bdn\s*(\d{2,3})\b/g)) (MM_POL[m[1]]||[]).forEach(p=>out.add(p));
+  return out;
+}
+/* mesma bitola soma, bitola diferente tira; "ELETRODUTO 1 - PAREDE" (1 sem aspas) vale como 1" se o outro lado for 32MM */
+function pontosBitola(a, b){
+  const A = bitolas(a), B = bitolas(b);
+  if (A.size && B.size) return [...A].some(x=>B.has(x)) ? 0.6 : -0.8;
+  const [com, sem] = A.size ? [A, b] : [B, a];
+  if (!com.size) return 0;
+  const nums = new Set(tokens(sem).filter(w=>/^\d$/.test(w)));
+  return [...com].some(x=>nums.has(x)) ? 0.4 : 0;
+}
 function casarLinhas(linhas, itens){
   // linhas com o mesmo código do fornecedor (ou mesma descrição) viram um grupo: somam a quantidade
   const grupos = new Map();
@@ -2885,6 +2905,7 @@ function casarLinhas(linhas, itens){
     const pa = tokens(descSolta(g.desc))[0], pb = tokens(descSolta(it.descricao))[0];
     if (pa && pa===pb) s += 0.3;
     if (qtdBate(g.q, it)) s += 0.5;
+    s += pontosBitola(g.desc, it.descricao);
     if (s >= 0.9) pares.push({g, it, s});
   }
   pares.sort((a,b)=>b.s-a.s);
@@ -2898,7 +2919,9 @@ function casarLinhas(linhas, itens){
     const gs = [...grupos.values()].filter(g=>!usadoG.has(g));
     const chaveIt = it => semAcentoMin(it.descricao)+'|'+it.quant;
     const jaLigado = new Set(itens.filter(it=>usadoI.has(it.id)).map(chaveIt));
-    const unicos = [...new Map(itens.filter(it=>!jaLigado.has(chaveIt(it))).map(it=>[chaveIt(it), it])).values()];
+    // item repetido no mapa: fica o PRIMEIRO (o new Map ficava com o último, e o preço ia para a linha repetida lá embaixo)
+    const unicos = [], vistos = new Set();
+    for (const it of itens){ const k = chaveIt(it); if (jaLigado.has(k) || vistos.has(k)) continue; vistos.add(k); unicos.push(it); }
     for (const g of gs){
       if (usadoG.has(g)) continue;
       const cand = unicos.filter(it=>!usadoI.has(it.id) && qtdBate(g.q, it));

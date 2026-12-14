@@ -14,7 +14,7 @@ export const FIM = '// ==== FIM DA LEITURA ====';
 
 const NOMES = {
   'js/app.js': ['parseNum', 'semAcentoMin', 'PARADAS', 'tokens', 'parecido', 'OBRA_PARADAS', 'linhasDoTexto', 'RX_NUM_BR', 'RX_UNID',
-    'linhasFornecedor', 'fatorUnid', 'qtdBate', 'descSolta', 'casarLinhas', 'nomeDoArquivo'],
+    'linhasFornecedor', 'fatorUnid', 'qtdBate', 'descSolta', 'MM_POL', 'bitolas', 'pontosBitola', 'casarLinhas', 'nomeDoArquivo'],
   'js/drive.js': ['ehPdf', 'ehPdfOuImagem', 'jaNoPadraoArq', 'PALAVRAS_EMPRESA', 'NAO_E_EMPRESA', 'inicioInteiro', 'PALAVRAS_EMPRESA_J',
     'NAO_JUNTO', 'GENERICAS', 'nomeEmpresaDoTexto', 'colunaDoFornecedor', 'fornecedorDoArquivo', 'ehDestaCotacao', 'pontosDaCotacao', 'copiaN'],
 };
