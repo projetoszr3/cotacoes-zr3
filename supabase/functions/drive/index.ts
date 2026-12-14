@@ -43,6 +43,8 @@
 //
 // Testes (sem internet, com Drive e Supabase de mentira): node supabase/testes/drive-teste.mjs
 
+/* dentro de "02 Cotações": a Joci põe em "abertas" e, fechado com o fornecedor, arrasta para "fechadas" (pedido 14/12) */
+const SUB_COT: Record<string, string> = { abertas: 'Cotações abertas', fechadas: 'Cotações fechadas' };
 const PASTAS_NOVAS: Record<string, string> = { orcobra: '00 Orçamento da obra', mapas: '01 Mapas de cotação', cotacoes: '02 Cotações', previos: '03 Prévios', historico: 'Histórico UAU' };
 const BASE_NOME = '00 Base';   // na raiz: "00 Base/Histórico UAU" (o Feedback de compras do UAU)
 const PASTAS_ANTIGAS: Record<string, string> = {
@@ -629,41 +631,67 @@ export function criarApp(deps: Deps) {
     if (!po) return null;
     return pasta(po, 'pasta:' + k, PASTAS_ANTIGAS[k], false);
   }
-  /* onde moram os arquivos da cotação: DIRETO em "02 Cotações" (prévio: "03 Prévios"), sem subpasta por cotação
-     (pedido do Pedro 14/12). Os arquivos da cotação são achados pela marca (zr3_cot / zr3_doc) ou pelo nome "P15-COT-025 - …".
-     A subpasta antiga ("02 Cotações/P15-COT-025 - Hidrante"), se houver, é esvaziada para cima e vai para a lixeira.
-     Prévio que ganhou nº: os arquivos dele em "03 Prévios" vêm para "02 Cotações". */
+  /* "02 Cotações" e as duas de dentro. Sem criar: as que não existem vêm null. */
+  async function pastasCot(ob: Obra, criar: boolean): Promise<{ p02: string, abertas: string | null, fechadas: string | null } | null> {
+    const p02 = await pastaNova(ob, 'cotacoes', criar);
+    if (!p02) return null;
+    return { p02, abertas: await pasta(p02, 'n:abertas', SUB_COT.abertas, criar), fechadas: await pasta(p02, 'n:fechadas', SUB_COT.fechadas, criar) };
+  }
+  /* o arquivo é desta cotação? pela marca (zr3_cot / zr3_doc) ou pelo nome "P15-COT-025 - …" */
+  function daCotacao(ob: Obra, num: string, cot: string) {
+    const pr = normal(num || cot ? prefixo(ob.codigo, num) : (codigoValido(ob.codigo) ? ob.codigo + '-' : '') + 'COT-sem nº');
+    const sem = num ? normal(prefixo('', num)) : pr;
+    return (a: any) => {
+      const ap = a.appProperties || {};
+      if (num && ap.zr3_cot === num) return true;
+      if (cot && ap.zr3_doc === cot) return true;
+      if (!num && cot) return false;   // prévio sem nº: só pela marca (o nome "P15-PREV - …" se repete)
+      const n = normal(a.name);
+      return n.startsWith(pr + ' ') || n.startsWith(sem + ' ');
+    };
+  }
+  /* onde o arquivo NOVO da cotação é gravado: "02 Cotações/Cotações abertas" (prévio: "03 Prévios"), sem subpasta por cotação.
+     Na 1ª vez: a subpasta antiga ("02 Cotações/P15-COT-025 - Hidrante") e os arquivos dela soltos direto em "02 Cotações"
+     vão para "Cotações abertas"; prévio que ganhou nº: os arquivos dele em "03 Prévios" também. */
   const achatadas = new Set<string>();
   async function pastaDaCotacao(ob: Obra, dados: any, criar: boolean, _renomear = false): Promise<string | null> {
     const num = numeroDe(dados), cot = cotIdDe(dados);
-    const pai = await pastaNova(ob, num || !cot ? 'cotacoes' : 'previos', criar);
-    if (!pai) return null;
-    const k = pai + '|' + num + '|' + cot;
-    if (!achatadas.has(k)) { await achatarCotacao(ob, pai, num, cot); achatadas.add(k); }
-    return pai;
-  }
-  async function achatarCotacao(ob: Obra, pai: string, num: string, cot: string) {
-    if (num) {
-      const pr = normal(prefixo(ob.codigo, num)), sem = normal(prefixo('', num));
-      const casa = (n: string) => n === pr || n.startsWith(pr + ' ') || n === sem || n.startsWith(sem + ' ');
-      const sub = await pasta(pai, 'cot:' + num, '', false, { casa });
-      // "P15-PREV - ORC - …" que vem do prévio ganha o nº: "P15-COT-040 - ORC - …"
-      const comNumero = { pref: prefixo(ob.codigo, num), num };
-      if (sub) { await achatar(sub, pai, comNumero); esquecer(pai, 'cot:' + num); }
-      if (cot) {
-        const p03 = await pastaNova(ob, 'previos', false);
-        if (p03) {
-          const pv = await pasta(p03, 'prev:' + cot, '', false, { casa: null });
-          if (pv) { await achatar(pv, pai, comNumero); esquecer(p03, 'prev:' + cot); }
-          const doPrevio = await listar(`'${esc(p03)}' in parents and trashed = false and appProperties has { key='zr3_doc' and value='${cot}' }`, 'id,name,mimeType,parents,appProperties');
-          await subir(doPrevio, pai, comNumero);
-        }
+    if (!num && cot) {
+      const p03 = await pastaNova(ob, 'previos', criar);
+      if (!p03) return null;
+      const k = p03 + '|prev|' + cot;
+      if (!achatadas.has(k)) {
+        const sub = await pasta(p03, 'prev:' + cot, '', false, { casa: null });
+        if (sub) { await achatar(sub, p03); esquecer(p03, 'prev:' + cot); }
+        achatadas.add(k);
       }
-      return;
+      return p03;
     }
-    const chave = cot ? 'prev:' + cot : 'cot:sem';
-    const sub = await pasta(pai, chave, '', false, { casa: null });
-    if (sub) { await achatar(sub, pai); esquecer(pai, chave); }
+    const pc = await pastasCot(ob, criar);
+    if (!pc) return null;
+    if (!pc.abertas) return pc.p02;   // quem só lê, antes de alguém de compras abrir: o jeito antigo
+    const k = pc.abertas + '|' + num + '|' + cot;
+    if (!achatadas.has(k)) { await achatarCotacao(ob, pc.p02, pc.abertas, num, cot); achatadas.add(k); }
+    return pc.abertas;
+  }
+  async function achatarCotacao(ob: Obra, p02: string, para: string, num: string, cot: string) {
+    const comNumero = num ? { pref: prefixo(ob.codigo, num), num } : undefined;   // "P15-PREV - ORC - …" do prévio ganha o nº
+    const pr = normal(prefixo(ob.codigo, num)), sem = normal(prefixo('', num));
+    const casa = num ? (n: string) => n === pr || n.startsWith(pr + ' ') || n === sem || n.startsWith(sem + ' ') : null;
+    const chave = num ? 'cot:' + num : 'cot:sem';
+    const sub = await pasta(p02, chave, '', false, { casa });
+    if (sub) { await achatar(sub, para, comNumero); esquecer(p02, chave); }
+    const ehDela = daCotacao(ob, num, cot);
+    await subir((await arquivosDe(p02, 'id,name,mimeType,parents,appProperties')).filter(ehDela), para);   // soltos dela direto em "02 Cotações"
+    if (num && cot) {
+      const p03 = await pastaNova(ob, 'previos', false);
+      if (p03) {
+        const pv = await pasta(p03, 'prev:' + cot, '', false, { casa: null });
+        if (pv) { await achatar(pv, para, comNumero); esquecer(p03, 'prev:' + cot); }
+        const doPrevio = await listar(`'${esc(p03)}' in parents and trashed = false and appProperties has { key='zr3_doc' and value='${cot}' }`, 'id,name,mimeType,parents,appProperties');
+        await subir(doPrevio, para, comNumero);
+      }
+    }
   }
   /* leva os arquivos para "para" (nome livre: "… (2).pdf" se já existir) */
   async function subir(arqs: any[], para: string, comNumero?: { pref: string, num: string }): Promise<number> {
@@ -807,32 +835,35 @@ export function criarApp(deps: Deps) {
     if (!podeObra(eu, obra)) throw erro(403, 'Esta pasta é de outra obra.');
     const criar = MONTAR.includes(eu.papel || '');
     const ob = await obraInfo(eu, obra);
-    let id: string | null, nome: string, filtro = (t: string) => podeLerTipo(eu, t), daCot = (_a: any) => true;
+    let id: string | null, nome: string, filtro = (t: string) => podeLerTipo(eu, t), daCot = (_a: any) => true, ondeLer: string[] = [];
     if (qual === 'mapas' || qual === 'orcobra') { id = await pastaNova(ob, qual, criar); nome = ob.pasta + ' / ' + PASTAS_NOVAS[qual]; }
     // arquivos soltos direto em "02 Cotações" (fora da pasta de uma cotação): o site descobre de qual cotação são pelo conteúdo
-    else if (qual === 'soltos') { id = await pastaNova(ob, 'cotacoes', false); nome = ob.pasta + ' / ' + PASTAS_NOVAS.cotacoes; filtro = () => true; }
+    else if (qual === 'soltos') {   // fora do padrão em "Cotações abertas" (e soltos direto em "02 Cotações")
+      const pc = await pastasCot(ob, false);
+      id = pc ? pc.abertas || pc.p02 : null; nome = ob.pasta + ' / ' + PASTAS_NOVAS.cotacoes + (pc && pc.abertas ? ' / ' + SUB_COT.abertas : '');
+      if (pc) ondeLer = [pc.abertas, pc.p02].filter(Boolean) as string[];
+      filtro = () => true;
+    }
     else if (qual === 'historico') { id = await pastaHistorico(criar); nome = BASE_NOME + ' / ' + PASTAS_NOVAS.historico; }
     else if (qual === 'cotacao') {
       const dados = lerDados(p.dados);
       id = await pastaDaCotacao(ob, dados, criar);
-      nome = ob.pasta + ' / ' + (numeroDe(dados) || !cotIdDe(dados) ? PASTAS_NOVAS.cotacoes : PASTAS_NOVAS.previos);
       const num = numeroDe(dados), cot = cotIdDe(dados);
-      const pr = normal(num || cot ? prefixo(ob.codigo, num) : (codigoValido(ob.codigo) ? ob.codigo + '-' : '') + 'COT-sem nº');
-      const sem = num ? normal(prefixo('', num)) : pr;
-      daCot = (a: any) => {
-        const ap = a.appProperties || {};
-        if (num && ap.zr3_cot === num) return true;
-        if (cot && ap.zr3_doc === cot) return true;
-        if (!num && cot) return false;   // prévio sem nº: só pela marca (o nome "P15-PREV - …" se repete)
-        const n = normal(a.name);
-        return n.startsWith(pr + ' ') || n.startsWith(sem + ' ');
-      };
+      if (num || !cot) {   // a cotação: "Cotações abertas" + "Cotações fechadas" (+ o que sobrou direto em "02 Cotações")
+        const pc = await pastasCot(ob, false);
+        if (pc) ondeLer = [pc.abertas, pc.fechadas, pc.p02].filter(Boolean) as string[];
+        nome = ob.pasta + ' / ' + PASTAS_NOVAS.cotacoes + (pc && pc.abertas ? ' / ' + SUB_COT.abertas : '');
+      } else nome = ob.pasta + ' / ' + PASTAS_NOVAS.previos;
+      daCot = daCotacao(ob, num, cot);
       const so = String(p.tipo || '');
       filtro = t => podeLerTipo(eu, t) && (!TIPOS.includes(so) || t === so);
     } else { id = await pastaAntiga(ob, qual); nome = ob.pasta + ' / ' + PASTAS_ANTIGAS[qual]; }
     if (!id) return { pasta: null, arquivos: [] };
     const sub = qual === 'soltos' ? null : qual === 'mapas' || PLANILHAS.includes(qual) ? { appProperties: { zr3: 'n:' + qual } } : qual === 'cotacao' ? null : { appProperties: { zr3: 'pasta:' + qual } };
-    const arqs = (await arquivosDe(id, CAMPOS_ARQ, 'createdTime desc'))
+    const brutos: any[] = [];
+    for (const pid of ondeLer.length ? ondeLer : [id]) brutos.push(...await arquivosDe(pid, CAMPOS_ARQ, 'createdTime desc'));
+    if (ondeLer.length > 1) brutos.sort((x, y) => String(y.createdTime || '').localeCompare(String(x.createdTime || '')));
+    const arqs = brutos
       .filter(a => qual === 'soltos' ? !jaNoPadrao(a.name) : daCot(a))
       .map(a => Object.assign(arquivoJson(a), { tipo: tipoDoArquivo(a, sub) }))
       .filter(a => filtro(a.tipo));
@@ -939,7 +970,8 @@ export function criarApp(deps: Deps) {
       if (!obraValida(obra) || (!tipo && p.pasta != null)) throw erro(400, 'Pasta inválida.');
       ob = await obraInfo(eu, obra);
       const alvo = await destino(ob, tipo, dados, true, forcar) as string;
-      if (alvo !== pastaAlvo) { o.addParents = alvo; o.removeParents = (a.parents || []).join(','); pastaAlvo = alvo; }
+      const jaFechada = pastaAlvo && alvo !== pastaAlvo && String(((await metaPasta(pastaAlvo).catch(() => null)) || {}).appProperties?.zr3 || '') === 'n:fechadas';
+      if (alvo !== pastaAlvo && !jaFechada) { o.addParents = alvo; o.removeParents = (a.parents || []).join(','); pastaAlvo = alvo; }
     }
     let nome = typeof p.nome === 'string' ? limpa(p.nome, 150) : '';
     if (!nome && tipo && (forcar || !jaNoPadrao(a.name))) {
@@ -1007,14 +1039,18 @@ export function criarApp(deps: Deps) {
     const p01 = await pasta(po, 'n:mapas', PASTAS_NOVAS.mapas, true) as string;
     const p02 = await pasta(po, 'n:cotacoes', PASTAS_NOVAS.cotacoes, true) as string;
     const p03 = await pasta(po, 'n:previos', PASTAS_NOVAS.previos, true) as string;
-    // sem subpasta por cotação: o que está em "02 Cotações/P15-COT-025 - …" sobe para "02 Cotações" (prévio: "03 Prévios")
+    // sem subpasta por cotação: "02 Cotações/P15-COT-025 - …" e o que está direto em "02 Cotações" vão para "Cotações abertas";
+    // "03 Prévios/P15-PREV - …" sobe para "03 Prévios". "Cotações fechadas" ninguém mexe.
+    const abertas = await pasta(p02, 'n:abertas', SUB_COT.abertas, true) as string;
+    await pasta(p02, 'n:fechadas', SUB_COT.fechadas, true);
     res.subpastas = 0; res.arquivosSubiram = 0;
+    res.paraAbertas = await subir(await arquivosDe(p02, 'id,name,mimeType,parents,appProperties'), abertas);
     for (const pp of [p02, p03]) {
       const subs = await listar(`'${esc(pp)}' in parents and mimeType = '${PASTA_TIPO}' and trashed = false`, 'id,name,appProperties');
       for (const sp of subs) {
         const ap = String((sp.appProperties && sp.appProperties.zr3) || '');
         if (!/^(cot|prev):/.test(ap) && !/^(p\d{2,3} )?(cot \d+|cot sem|prev)( |$)/.test(normal(sp.name))) continue;   // pasta de outra coisa: fica
-        const r = await achatar(sp.id, pp);
+        const r = await achatar(sp.id, pp === p02 ? abertas : pp);
         res.arquivosSubiram += r.movidos;
         if (r.apagada) res.subpastas++; else res.mantidas.push({ nome: sp.name, itens: -1, exemplos: [] });
         if (ap) esquecer(pp, ap);
@@ -1109,7 +1145,7 @@ export function criarApp(deps: Deps) {
   async function cotacoesPorObra() {
     const L = LEITURA;
     const obras: any[] = (await sbServico('obras?select=obra_id,nome')) || [];
-    const orcs: any[] = (await sbServico('orcamentos?select=*').catch(() => [])) || [];
+    const orcs: any[] = (await sbServico('orcamentos?select=obra_id,nome_planilha').catch(() => [])) || [];   // só o nome (a tabela tem a planilha inteira)
     const cots: any[] = (await sbServico('cotacoes?select=id,doc&' + encodeURIComponent('doc->>status') + '=in.(cotando,previo)')) || [];
     const lista = obras.map(o => Object.assign({}, o, { nome_planilha: (orcs.find(x => x.obra_id === o.obra_id) || {}).nome_planilha || '' }));
     const tk = (s: string) => new Set(L.tokens(s).filter((w: string) => !L.OBRA_PARADAS.has(w)));
@@ -1136,16 +1172,24 @@ export function criarApp(deps: Deps) {
   }
   async function acaoAuto(p: any) {
     const L = LEITURA, t0 = agora(), LIMITE = 100000, seco = p.seco === true || p.seco === '1' || p.seco === 'true';
-    const res: any = { em: new Date(t0).toISOString(), seco, obras: [], lidos: 0, renomeados: [], lixeira: [], ficaram: [], erros: [], parou: false };
+    const res: any = { em: new Date(t0).toISOString(), seco, obras: [], lidos: 0, renomeados: [], lixeira: [], ficaram: [], erros: [], parou: false, ms: {} };
     const { obras, porObra } = await cotacoesPorObra();
+    res.ms.cotacoes = agora() - t0;
     const eu = euSistema();
     for (const o of obras) {
       if (agora() - t0 > LIMITE) { res.parou = true; break; }
       const ob = await obraInfo(eu, o.obra_id);
-      const p02 = await pastaNova(ob, 'cotacoes', false);
-      if (!p02) continue;
-      const todos = await arquivosDe(p02, CAMPOS_ARQ, 'createdTime');
-      const soltos = todos.filter(a => !jaNoPadrao(a.name) && L.ehPdfOuImagem({ nome: a.name, mime: a.mimeType }));
+      const t1 = agora();
+      const pc = await pastasCot(ob, false);
+      if (!pc) continue;
+      const todos: any[] = [], soltos: any[] = [];
+      for (const pid of [pc.abertas, pc.p02, pc.fechadas]) {
+        if (!pid) continue;
+        const l = await arquivosDe(pid, CAMPOS_ARQ, 'createdTime');
+        todos.push(...l);
+        if (pid !== pc.fechadas) soltos.push(...l.filter(a => !jaNoPadrao(a.name) && L.ehPdfOuImagem({ nome: a.name, mime: a.mimeType })));
+      }
+      res.ms['pastas ' + o.obra_id] = agora() - t1;
       if (!soltos.length) continue;
       const minhas = porObra.get(o.obra_id) || [];
       const marca = 'v1:' + (await hashCurto(JSON.stringify(minhas.map((c: any) => [c.id, Object.keys(c.d.itens || {}).sort().join(',')])))).slice(0, 24);
@@ -1191,6 +1235,7 @@ export function criarApp(deps: Deps) {
         }
       }
     }
+    res.ms.total = agora() - t0;
     return res;
   }
   /* diagnóstico do dev: lê UM arquivo (mesmo no padrão) e diz como leu e quantos pontos dá em cada cotação da obra. Não mexe em nada. */
