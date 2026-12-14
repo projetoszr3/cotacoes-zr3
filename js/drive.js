@@ -20,7 +20,7 @@ const driveNumCot = d => (d && d.numero) ? 'nº '+d.numero : 'sem nº';
 const DRIVE_PASTAS = {mapas:'01 Mapas de cotação', cotacao:'02 Cotações', orcobra:'00 Orçamento da obra', historico:'Histórico UAU',
   orcamentos:'2 Orçamentos dos fornecedores', oc:'3 Ordens de compra', notas:'4 Notas e entregas'};
 /* estado: undefined (não conferido) | 'conferindo' | {ligado, motivo, raiz, padrao} */
-const DRV = {estado:undefined, uid:null, p:null, listas:new Map(), modal:null, mig:null, falhou:null, reorg:null};
+const DRV = {estado:undefined, uid:null, p:null, listas:new Map(), modal:null, mig:null, falhou:null, reorg:null, arrumados:new Map()};
 const driveP2 = () => !!(DRV.estado && DRV.estado.ligado && DRV.estado.padrao >= 2);
 
 /* ---------- chamada à função ---------- */
@@ -171,7 +171,9 @@ function driveListar(obra, pasta, forcar, extra){
   driveJson('listar', {q:Object.assign({obra:obra||'', pasta}, extra||{})})
     .then(j=>DRV.listas.set(k, {fase:'pronto', arquivos:(j && j.arquivos)||[], link:j && j.pasta ? j.pasta.link : '', caminho:j && j.pasta ? j.pasta.caminho||'' : '', em:Date.now()}))
     .catch(e=>DRV.listas.set(k, {fase:'erro', msg:e.message, em:Date.now()}))
-    .then(()=>{ agendar(); driveDesenharModal(); });
+    .then(()=>{ agendar(); driveDesenharModal();
+      const M = DRV.modal, L = DRV.listas.get(k);
+      if (M && M.arrumar && L && L.fase==='pronto' && chaveLista(M.obra, M.pasta, M.extra)===k) M.arrumar(L.arquivos||[]); });
 }
 const ehPdf = a => /pdf/i.test(a.mime||'') || /\.pdf$/i.test(a.nome||'');
 const ehPdfOuImagem = a => ehPdf(a) || /^image\//i.test(a.mime||'') || /\.(png|jpe?g|webp|heic)$/i.test(a.nome||'');
@@ -292,8 +294,91 @@ function driveEscolherOrcamento(id, forn){
   const p2 = driveP2();
   driveEscolher({titulo:'Orçamento de '+(nome ? curto(nome) : 'fornecedor'), sub:`Cotação ${driveNumCot(d)} · escolha o PDF ou a foto do orçamento.`,
     obra:obraDoc(d), pasta: p2 ? 'cotacao' : 'orcamentos', extra: p2 ? {dados:cotDrive(d, id), tipo:'orcamento'} : null, aceita:ehPdfOuImagem, accept:ACEITA_ORC, usado:a=>usoDoArquivo(a, false),
+    topo: ()=>{ const A = DRV.modal && DRV.modal.arrumando; return A ? el('p',{class:'small muted', role:'status', style:'margin:0'}, el('span',{class:'gira', 'aria-hidden':'true'}), ` Pondo os arquivos da pasta no padrão: lendo ${A.feito+1} de ${A.total} (nome do fornecedor)…`) : null; },
+    arrumar: p2 && podeMexer() ? arqs=>driveArrumarNomes(id, arqs) : null,
     aoDrive: arq=>driveOrcamentoDoDrive(id, forn, arq),
     aoComputador: fs=>carregarNaColuna(id, forn, fs)});
+}
+
+/* ---------- arquivos soltos na pasta da cotação: nome padrão com o fornecedor lido do próprio orçamento ----------
+   A Joci põe o PDF ou a foto do jeito que veio ("Cot-17390-Luxcenter.pdf"). Ao abrir o "+", cada arquivo fora do padrão
+   é lido (cabeçalho: nome da empresa perto do CNPJ, sem ser a ZR3) e vira "P13-COT-567 - ORC - LUXCENTER … - rev0 - data.pdf". */
+const jaNoPadraoArq = nome => /^Cot\s+(\d+|sem nº)\s+-\s/i.test(String(nome||'')) || /^(P\d{2,3}-)?(COT-(\d{3,}|sem nº)|PREV)\s-\s/.test(String(nome||''));
+const PALAVRAS_EMPRESA = /\b(comercio|comercial|materiais|material|distribuidora|distribuicao|industria|eletric|hidraul|ferragens|ferro|aco|construc|tubos|conexoes|madeireira|atacad|representac|metalurg|tintas|vidros|cimento|eletro|parafusos)/;
+const NAO_E_EMPRESA = /\b(rua|r\.|avenida|av\.|rodovia|bairro|cep|sala|centro|fone|telefone|celular|whats|orcamento|pedido|proposta|validade|data|pagina|cliente|vendedor|documento|recibo|cnpj|cpf|inscri|emitente|endereco|cidade|nome|total|subtotal|condicao|pagamento|entrega|frete|prazo|e-?mail|site|www|http|funcionari[oa]|atendente|representante|consultor|vendas)\b/;
+/* palavras inteiras do começo, antes das letras espaçadas: "SSA M A T E RI A I S" -> "SSA" */
+const inicioInteiro = seg => { const out = []; for (const w of seg.split(/\s+/)){ if (w.length <= 2) break; out.push(w); } return out.join(' '); };
+const PALAVRAS_EMPRESA_J = /(comercio|comercial|materiais|distribuidora|industria|eletric|hidraul|ferragens|construc|tubos|conexoes|madeireira|atacad|metalurg|tintas|vidros)/;
+const NAO_JUNTO = /(rua|avenida|rodovia|bairro|cep|fone|telefone|orcamento|documento|cnpj|cpf|inscri|emitente|endereco|cidade|vendedor|validade|pagina)/;
+const GENERICAS = new Set(['materiais','material','eletricos','eletrico','eletrica','comercio','comercial','distribuidora','dist','de','e','do','da','dos','das','hidraulicos','hidraulica','construcao','industria','ferragens','tubos','conexoes','ltda','me','epp','eireli','sa','cia','representacoes']);
+function nomeEmpresaDoTexto(texto){
+  const linhas = String(texto||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean).slice(0, 40);
+  // PDF com letras espaçadas ("SSA M A T E RI A I S E LE T RI C O S"): as checagens olham o texto sem espaços
+  const junto = l => l.replace(/\s+/g, '');
+  const cnpjOutro = k => linhas.slice(k, k+8).map(junto).some(l=>/cnpj/i.test(l) && /\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}/.test(l) && !/20\.?730\.?116/.test(l));
+  let melhor = null, nota = 0;
+  linhas.forEach((l, k)=>{
+    for (const seg0 of l.split(/\s{2,}|\s[|]\s/)){
+      const seg = seg0.replace(/^[^A-Za-zÀ-ú]+/, '').replace(/[^A-Za-zÀ-ú.)]+$/, '').trim();
+      const base = semAcentoMin(seg), baseJ = base.replace(/\s+/g, '');
+      const espacada = seg.split(/\s+/).filter(w=>w.length <= 2).length >= 4;
+      const letras = (seg.match(/[A-Za-zÀ-ú]/g)||[]).length;
+      if (letras < 4 || letras/junto(seg).length < 0.6 || /zr3/i.test(seg) || /[:@]/.test(seg) || NAO_E_EMPRESA.test(base) || (espacada && NAO_JUNTO.test(baseJ))) continue;
+      let s = (40-k)/40;
+      if (/\b(ltda|eireli|epp|s\/a|s\.a)\b|\bme$/i.test(seg)) s += 3;
+      if (PALAVRAS_EMPRESA.test(base) || (espacada && PALAVRAS_EMPRESA_J.test(baseJ))) s += 1.5;
+      const mai = (seg.match(/[A-ZÀ-Ú]/g)||[]).length;
+      if (mai/letras > 0.7) s += 1;
+      if (cnpjOutro(k)) s += 2;
+      if (s > nota){ nota = s; melhor = espacada ? (inicioInteiro(seg) || junto(seg)) : seg; }
+    }
+  });
+  if (!melhor || nota < 3) return '';
+  const pal = melhor.replace(/\b(ltda|eireli|epp|s\/a|s\.a|cia)\b\.?|\s+me$/gi, ' ').split(/\s+/).filter(Boolean);
+  while (pal.length > 1 && /\d/.test(pal[0])) pal.shift();   // sujeira da leitura da foto antes do nome ("1E6EA")
+  return pal.slice(0, 5).join(' ').replace(/[\s.,-]+$/, '').toUpperCase().slice(0, 50);
+}
+/* a coluna desta cotação que já é deste fornecedor (mesma palavra que não seja genérica, ex.: LUXCENTER) */
+function colunaDoFornecedor(d, nome){
+  const pal = s => new Set(semAcentoMin(s).split(/[^a-z0-9]+/).filter(w=>w.length >= 3 && !GENERICAS.has(w)));
+  const A = pal(nome); if (!A.size) return null;
+  for (const [fid, f] of Object.entries(d.fornecedores||{})){
+    if (!f || !f.nome) continue;
+    for (const w of pal(f.nome)) if (A.has(w)) return Object.assign({id:fid}, f);
+  }
+  return null;
+}
+async function driveArrumarNomes(id, arqs){
+  const M = DRV.modal;
+  if (!M || M.arrumando || DRV.arrumandoCot===id) return;
+  const pend = arqs.filter(a=>ehPdfOuImagem(a) && !jaNoPadraoArq(a.nome) && !DRV.arrumados.has(a.id) && !usoDoArquivo(a, false));
+  if (!pend.length) return;
+  DRV.arrumandoCot = id; M.arrumando = {feito:0, total:pend.length}; driveDesenharModal();
+  let mudou = 0;
+  try {
+    for (const a of pend){
+      DRV.arrumados.set(a.id, '');   // não tenta de novo nesta sessão, mesmo se falhar
+      try {
+        const d = S.docs.get(id); if (!d) break;
+        const blob = await baixarArquivo({driveId:a.id, mime:a.mime});
+        const r = await lerPdfFornecedor(new File([blob], a.nome, {type: a.mime || blob.type || 'application/pdf'}), ()=>{});
+        const lido = nomeEmpresaDoTexto(r.texto);
+        const col = lido ? colunaDoFornecedor(d, lido) : null;
+        const forn = (col && col.nome) || lido || (nomeDoArquivo(a.nome) || '').toUpperCase();
+        if (!forn) continue;
+        const dados = dadosDrive(d, {tipo:'orcamento', fid: col ? col.id : null}, a.nome, id);
+        dados.fornecedor = String(forn).replace(/\s+/g,' ').trim().slice(0, 60);
+        if (!col) dados.rev = 0;
+        await driveJson('renomear', {json:{id:a.id, tipo:'orcamento', dados, obra:obraDoc(d)||''}});
+        DRV.arrumados.set(a.id, dados.fornecedor); mudou++;
+      } catch(e){ console.warn('Drive: não arrumou o nome de', a.nome, e); }
+      finally { if (DRV.modal===M){ M.arrumando.feito++; driveDesenharModal(); } }
+    }
+  } finally {
+    DRV.arrumandoCot = null;
+    if (DRV.modal===M){ M.arrumando = null; driveDesenharModal(); }
+    if (mudou){ driveListar(M.obra, M.pasta, true, M.extra); toast(`${mudou} ${mudou>1?'arquivos ganharam':'arquivo ganhou'} o nome padrão com o fornecedor.`); }
+  }
 }
 /* liga o arquivo do Drive à coluna do fornecedor (sem copiar), arruma o nome e já lê os preços */
 async function driveOrcamentoDoDrive(id, forn, arq){
@@ -309,7 +394,12 @@ async function driveOrcamentoDoDrive(id, forn, arq){
   } catch(e){ console.warn('Drive: não renomeou', e); }
   d = S.docs.get(id) || d;
   const agora = Array.isArray((d.anexos||{})[forn.id]) ? d.anexos[forn.id] : [];
-  await salvar(id, {anexos:{[forn.id]: agora.concat([a])}}, `Ligou o arquivo ${a.nome} do Drive (${curto(forn.nome)||'fornecedor'})`);
+  const patch = {anexos:{[forn.id]: agora.concat([a])}};
+  // coluna ainda sem nome ("Fornecedor 2"): ganha o nome do fornecedor que está no nome padrão do arquivo
+  const col = (d.fornecedores||{})[forn.id] || {};
+  const doArq = / - ORC - /i.test(a.nome||'') ? nomeDoArquivo(a.nome) : '';
+  if (!String(col.nome||'').trim() && doArq){ patch.fornecedores = {[forn.id]:{nome:doArq.toUpperCase()}}; forn = Object.assign({}, forn, {nome:doArq.toUpperCase()}); }
+  await salvar(id, patch, `Ligou o arquivo ${a.nome} do Drive (${curto(forn.nome)||'fornecedor'})`);
   driveFecharModal();   // a leitura pode demorar (foto): a janela fecha já
   await lerAnexo(id, forn, a);
 }

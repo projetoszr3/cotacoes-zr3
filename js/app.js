@@ -2979,6 +2979,8 @@ function precosDaLeitura(L){
   return out;
 }
 function nomeDoArquivo(nome){
+  const padrao = / - ORC - (.+?) - rev\d+/i.exec(String(nome||''));   // "P13-COT-567 - ORC - LUXCENTER - rev0 - 2026-12-14.pdf"
+  if (padrao) return padrao[1].trim();
   return String(nome||'').replace(/\.[a-z0-9]+$/i,'').replace(/^(cot(a[cç][aã]o)?|or[cç](amento)?)[\s._-]+/i,'').replace(/[\s._-]+\d[\d\s._/-]*$/,'').replace(/[_]+/g,' ').trim();
 }
 async function gravarLeitura(id, M){
