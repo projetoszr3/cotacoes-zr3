@@ -2705,7 +2705,7 @@ function montarMapaUAU(paginas){
   const achar = re => todos.find(i=>re.test(i.s));
   const aoLado = re => { const r = achar(re); if (!r) return ''; const v = todos.filter(i=>i!==r && Math.abs(i.y-r.y)<3 && i.x>r.x).sort((a,b)=>a.x-b.x)[0]; return v ? v.s : ''; };
   const nc = achar(/^N[ºo°]\s*Cota/i);
-  const itens = [];
+  const itens = [], jaLidos = new Map();   // o UAU repete os itens em cada página quando os fornecedores não cabem numa só
   for (const its of paginas){
     const h = re => its.find(i=>re.test(i.s));
     const hIns = h(/^Insumo$/i), hUn = h(/^Unid/i), hQt = h(/^Quant/i);
@@ -2733,7 +2733,12 @@ function montarMapaUAU(paginas){
         const fo = hForn ? naLinha.filter(i=>i.x >= hForn.x-5).map(i=>i.s).join(' ') : '';
         if (p && parseNum(p.s) > 0){ it.ultPreco = parseNum(p.s); if (dt) it.ultData = dataXls(dt.s); if (fo) it.ultFornecedor = fo; }
       }
-      if (it.descricao) itens.push(it);
+      if (!it.descricao) return;
+      const nItem = naLinha.find(i=>hItem && Math.abs(i.x-hItem.x) < 15 && /^\d+$/.test(i.s));
+      const chave = (nItem ? nItem.s : '') + '|' + it.insumo + '|' + it.quant;
+      const ja = jaLidos.get(chave);
+      if (ja){ for (const k of ['ultPreco','ultData','ultFornecedor']) if (ja[k]==null && it[k]!=null) ja[k] = it[k]; return; }
+      jaLidos.set(chave, it); itens.push(it);
     });
   }
   if (!itens.length) return null;
@@ -2809,35 +2814,65 @@ function criarDeMapa(file){ return novaPorPdf(file, file.name); }
 
 /* Linhas de produto do orçamento do fornecedor: termina com quantidade, preço unitário e total (com ou sem R$). */
 const RX_NUM_BR = /^(?:R\$)?(\d{1,3}(?:\.\d{3})+|\d+),(\d{1,6})$/;
-function linhasFornecedor(texto){
+const RX_UNID = /^(un|und|unid|pc|pç|pca|m|mt|mts|cx|kg|br|cj|rl|rolo|pct|jg|l|lt|par|sc|gl)$/i;
+function linhasFornecedor(texto, ocr){
   const linhas = [], fim = {};
+  let ultima = null, cont = 0;   // linha de produto anterior: a descrição pode continuar nas linhas de baixo (ex.: Luxcenter)
   for (const bruta of String(texto||'').split(/\r?\n/)){
-    const l = bruta.replace(/R\$\s+/g,'R$').replace(/[|]/g,' ').trim();
+    const l = bruta.replace(/R\$\s+/g,'R$').replace(/[|\[\]{}]/g,' ').replace(/(\d)\)/g,'$1 ').trim();
     if (!l) continue;
-    const tot = /^(sub-?total|desconto|acr[eé]scimo|total|frete)\b[^\d]*?(?:R\$)?\s*([\d.]+,\d{2})\s*$/i.exec(l);
-    if (tot){ const k = semAcentoMin(tot[1]).replace('-',''); fim[k] = parseNum(tot[2]); continue; }
+    const tot = /^(sub-?total|desconto|acr[eé]scimo|total|frete|valor l[ií]quido)\b[^\d]*?(?:R\$)?\s*([\d.]+,\d{2})\s*$/i.exec(l);
+    if (/^subtot\b|^sub-?total\s*:/i.test(l) && !tot){ ultima = null; continue; }
+    if (tot){ const k = semAcentoMin(tot[1]).replace('-','').replace(/^valor liquido$/,'total'); if (fim[k]==null) fim[k] = parseNum(tot[2]); ultima = null; continue; }
     const pal = l.split(/\s+/);
     const nums = [];
-    pal.forEach((w,i)=>{ const m = RX_NUM_BR.exec(w); if (m) nums.push({i, v:parseNum(w)}); });
-    if (nums.length < 2) continue;
-    // procura quant × preço = total entre os últimos números (pula colunas de desconto/IPI no meio)
-    const ult = nums.slice(-6); let ach = null;
-    for (let c=ult.length-1; c>=2 && !ach; c--) for (let b=c-1; b>=1 && !ach; b--) for (let a=b-1; a>=0 && !ach; a--){
-      const [q,u,t] = [ult[a].v, ult[b].v, ult[c].v];
-      if (q>0 && u>0 && Math.abs(q*u-t) <= Math.max(0.03, t*0.006)) ach = {a:ult[a], b:ult[b], c:ult[c]};
+    // número com vírgula; inteiro (quantidade "225"); e, da leitura de foto, a vírgula que sumiu ("135" = 1,35) ou virou barra ("3/73")
+    pal.forEach((w,i)=>{
+      if (RX_NUM_BR.test(w)) nums.push({i, v:parseNum(w)});
+      else if (/^\d{1,5}$/.test(w)) nums.push({i, v:Number(w), int:true, alt: ocr && w.length >= 3 ? Number(w)/100 : null});
+      else if (ocr && /^\d{1,4}\/\d{2}$/.test(w)) nums.push({i, v:null, int:true, alt:parseNum(w.replace('/',','))});
+    });
+    const decs = nums.filter(n=>!n.int);
+    // procura quant × preço = total entre os últimos números (pula colunas de desconto/IPI no meio);
+    // a quantidade pode vir sem vírgula ("225") e no começo da linha, antes da descrição.
+    // Preço e total corrigidos (alt) só valem se a conta fechar.
+    const ult = nums.slice(-8); let ach = null;
+    const valores = n => n.int ? (n.alt!=null ? [n.alt] : []) : [n.v];
+    if (decs.length >= 1)
+      for (let c=ult.length-1; c>=2 && !ach; c--) for (let b=c-1; b>=1 && !ach; b--) for (let a=b-1; a>=0 && !ach; a--){
+        const q = ult[a].v; if (!(q > 0)) continue;
+        for (const u of valores(ult[b])) for (const t of valores(ult[c])){
+          if (!ach && u>0 && Math.abs(q*u-t) <= Math.max(0.03, t*0.006)) ach = {a:ult[a], b:Object.assign({}, ult[b], {v:u}), c:Object.assign({}, ult[c], {v:t})};
+        }
+      }
+    let ok = !!ach;
+    if (!ach && decs.length >= 3){ const [a,b,c] = decs.slice(-3); ach = {a,b,c}; }
+    // foto sem o preço unitário ("250,00   460,83"): quantidade redonda e total → preço = total ÷ quantidade, para conferir
+    if (!ach && ocr && decs.length === 2 && Number.isInteger(decs[0].v) && decs[0].v > 0 && decs[1].v > decs[0].v*0.01){
+      const [a,c] = decs; ach = {a, b:{i:c.i, v:Math.round(c.v/a.v*10000)/10000}, c};
     }
-    const ok = !!ach;
-    if (!ach){ if (nums.length < 3) continue; const [a,b,c] = nums.slice(-3); ach = {a,b,c}; }
+    if (!ach){
+      // sem números: é o resto da descrição do produto de cima
+      if (ultima && cont < 3 && !decs.length && /[a-zà-ú]{3}/i.test(l) && !/:\s|p[aá]gina\s+\d|^(sub-?total|total|valor|desconto|frete|observa)/i.test(l)){ ultima.desc = (ultima.desc+' '+l).trim(); cont++; }
+      continue;
+    }
     let antes = pal.slice(0, ach.a.i);
-    while (antes.length && /^[A-Z]{1,3}$/i.test(antes[antes.length-1]) && /^(un|und|pc|pç|m|mt|cx|kg|br|cj|rl|pct|jg|l)$/i.test(antes[antes.length-1])) antes.pop();
+    if (!antes.length) antes = pal.slice(ach.a.i+1, ach.b.i);   // "225  1232 - ELETRODUTO …  2,58  580,50": quantidade antes da descrição
+    while (antes.length && RX_UNID.test(antes[antes.length-1])) antes.pop();
+    while (antes.length && /^\d{8}$/.test(antes[antes.length-1])) antes.pop();   // NCM no fim (ex.: SSA)
+    if (antes.length > 2 && /^\d{1,3}$/.test(antes[0]) && /^\d[\d.\-]{2,}$/.test(antes[1])) antes.shift();   // nº do item antes do código
     let cod = '';
-    if (antes.length && /^\d{3,}$/.test(antes[0])) cod = antes.shift();
+    if (antes.length && /^\d[\d.\-]{2,}$/.test(antes[0])) cod = antes.shift();
     const desc = antes.join(' ').replace(/^[—–\-.\s]+/,'').trim();
-    if (!/[a-zà-ú]{3}/i.test(desc)) continue;
-    linhas.push({cod, desc, q:ach.a.v, u:ach.b.v, t:ach.c.v, ok});
+    if (!/[a-zà-ú]{3}/i.test(desc)){ ultima = null; continue; }
+    ultima = {cod, desc, q:ach.a.v, u:ach.b.v, t:ach.c.v, ok}; cont = 0;
+    linhas.push(ultima);
   }
   return {linhas, total: fim.total ?? null, subtotal: fim.subtotal ?? null, desconto: fim.desconto ?? null, frete: fim.frete ?? null};
 }
+/* Quantos "por unidade" o item tem: rolo "25M" = 25 metros, "100M" = 100 metros. O fornecedor às vezes cota em metro. */
+const fatorUnid = it => { const m = /^(\d+(?:[.,]\d+)?)\s*(m|mt|mts|metros?)$/i.exec(String(it && it.unid || '').trim()); const n = m ? parseNum(m[1]) : 1; return n > 1 ? n : 1; };
+const qtdBate = (q, it) => { const Q = Number(it && it.quant); if (!(Q > 0) || !(q > 0)) return false; const f = fatorUnid(it); return Math.abs(q-Q) < 1e-6 || (f > 1 && Math.abs(q-Q*f) < 1e-6); };
 /* Separa palavras grudadas pela leitura da imagem: "JoelhoTigreEsgotoPVC45º75mm" -> "Joelho Tigre Esgoto PVC 45º 75 mm". */
 const descSolta = s => String(s||'').replace(/([a-zà-ú])([A-ZÀ-Ú])/g,'$1 $2').replace(/([A-Za-zÀ-ú])(\d)/g,'$1 $2').replace(/(\d)([A-Za-zÀ-ú])/g,'$1 $2').replace(/([º°])(\d)/g,'$1 $2');
 function casarLinhas(linhas, itens){
@@ -2849,12 +2884,30 @@ function casarLinhas(linhas, itens){
     let s = parecido(descSolta(g.desc), descSolta(it.descricao));
     const pa = tokens(descSolta(g.desc))[0], pb = tokens(descSolta(it.descricao))[0];
     if (pa && pa===pb) s += 0.3;
-    if (Number(it.quant) && Math.abs(g.q - Number(it.quant)) < 1e-6) s += 0.5;
+    if (qtdBate(g.q, it)) s += 0.5;
     if (s >= 0.9) pares.push({g, it, s});
   }
   pares.sort((a,b)=>b.s-a.s);
   const usadoG = new Set(), usadoI = new Set(), out = linhas.map(()=>'');
-  for (const p of pares){ if (usadoG.has(p.g) || usadoI.has(p.it.id)) continue; usadoG.add(p.g); usadoI.add(p.it.id); p.g.ks.forEach(k=>out[k]=p.it.id); }
+  const liga = (g, it) => { usadoG.add(g); usadoI.add(it.id); g.ks.forEach(k=>out[k]=it.id); };
+  for (const p of pares){ if (usadoG.has(p.g) || usadoI.has(p.it.id)) continue; liga(p.g, p.it); }
+  // Nome diferente no PDF ("MANGUEIRA CORRUGADA" × "ELETRODUTO CORRUGADO"): liga pela quantidade
+  // quando só uma linha que sobrou e só um item que sobrou têm aquela quantidade. Itens repetidos no mapa contam como um.
+  for (let volta = 0; volta < 3; volta++){
+    let mudou = false;
+    const gs = [...grupos.values()].filter(g=>!usadoG.has(g));
+    const chaveIt = it => semAcentoMin(it.descricao)+'|'+it.quant;
+    const jaLigado = new Set(itens.filter(it=>usadoI.has(it.id)).map(chaveIt));
+    const unicos = [...new Map(itens.filter(it=>!jaLigado.has(chaveIt(it))).map(it=>[chaveIt(it), it])).values()];
+    for (const g of gs){
+      if (usadoG.has(g)) continue;
+      const cand = unicos.filter(it=>!usadoI.has(it.id) && qtdBate(g.q, it));
+      if (cand.length !== 1) continue;
+      if (gs.filter(h=>h!==g && qtdBate(h.q, cand[0])).length) continue;
+      liga(g, cand[0]); mudou = true;
+    }
+    if (!mudou) break;
+  }
   return out;
 }
 async function lerPdfFornecedor(blob, passo){
@@ -2890,7 +2943,7 @@ async function lerPdfFornecedor(blob, passo){
     try { await w.setParameters({preserve_interword_spaces:'1', tessedit_pageseg_mode:'4'}); texto = (await w.recognize(blob)).data.text; }
     finally { await w.terminate(); }
   }
-  return Object.assign(linhasFornecedor(texto), {ocr, texto});
+  return Object.assign(linhasFornecedor(texto, ocr), {ocr, texto});
 }
 async function lerAnexo(id, f, a){
   const tk = novoId('l');
@@ -2916,7 +2969,13 @@ function precosDaLeitura(L){
   const por = new Map();
   for (const l of L.linhas||[]){ if (!l.item) continue; const p = por.get(l.item) || {q:0, t:0, n:0, u:l.u}; p.q += l.q; p.t += l.ok ? l.t : r2(l.q*l.u); p.n++; por.set(l.item, p); }
   const out = {};
-  for (const [iid,p] of por) out[iid] = p.q>0 ? Math.round(p.t/p.q*10000)/10000 : p.u;
+  const itensDoc = ((S.docs.get(L.id)||{}).itens) || {};
+  for (const [iid,p] of por){
+    // cotou em metro um item em rolo ("25M"): 225 m de um item de 9 rolos → preço do rolo = total ÷ 9
+    const it = itensDoc[iid], Q = Number(it && it.quant), f = fatorUnid(it);
+    const emMetro = f > 1 && Q > 0 && Math.abs(p.q - Q*f) < 1e-6;
+    out[iid] = emMetro ? Math.round(p.t/Q*10000)/10000 : p.q>0 ? Math.round(p.t/p.q*10000)/10000 : p.u;
+  }
   return out;
 }
 function nomeDoArquivo(nome){
@@ -2960,7 +3019,8 @@ function painelLeitura(id, d, M){
     const it = porId.get(l.item);
     const avisos = [];
     if (!l.ok) avisos.push('quant. × preço não fecha com o total: confira a leitura');
-    if (it && Math.abs((qLig.get(l.item)||0) - Number(it.quant)) > 1e-6) avisos.push(`a cotação pede ${fmtQ(Number(it.quant))} ${it.unid||''}`);
+    if (it && !qtdBate(qLig.get(l.item)||0, it)) avisos.push(`a cotação pede ${fmtQ(Number(it.quant))} ${it.unid||''}`);
+    else if (it && fatorUnid(it) > 1 && Math.abs((qLig.get(l.item)||0) - Number(it.quant)) > 1e-6) avisos.push(`cotado em metro: ${fmtQ(qLig.get(l.item))} m = ${fmtQ(Number(it.quant))} × ${it.unid}; o preço vai por ${it.unid}`);
     const sel = el('select',{'aria-label':'Item da cotação', onchange:e=>{ l.item = e.target.value; render(); }},
       el('option',{value:''}, '— não usar (não está na cotação) —'),
       itens.map(x=>el('option',{value:x.id, selected: x.id===l.item ? true : null}, `${x.insumo ? x.insumo+' · ' : ''}${x.descricao} (${fmtQ(Number(x.quant))} ${x.unid||''})`)));
